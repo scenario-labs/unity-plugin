@@ -117,6 +117,116 @@ namespace Scenario.Editor.Tests
             Assert.AreEqual(true, (bool)sceneInfo["annotations"]["readOnlyHint"]);
         }
 
+        // --- The shared MCP standard (scenario-labs/components, policy/mcp.md) ------------------
+
+        static readonly string[] Gateway = { "unity_tools_list", "unity_tools_search", "unity_tool_execute_read", "unity_tool_execute_write", "unity_tool_execute_delete" };
+
+        static bool CatalogOnly(JToken tool) => (string)tool["_meta"]?["scenario.com/listing"] == "catalog";
+
+        static JArray EveryTool() => (JArray)Run.Sync(AgentServer.Dispatch(Rpc("tools/list"), "", every: true)).response["result"]["tools"];
+
+        [Test]
+        public void Tools_KeepTheStandard()
+        {
+            foreach (var tool in EveryTool())
+            {
+                var name = (string)tool["name"];
+                Assert.IsFalse(string.IsNullOrWhiteSpace((string)tool["title"]), name);
+                foreach (var hint in new[] { "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint" })
+                    Assert.AreEqual(JTokenType.Boolean, tool["annotations"][hint]?.Type, $"{name} {hint}");
+                Assert.IsFalse((bool)tool["annotations"]["readOnlyHint"] && (bool)tool["annotations"]["destructiveHint"], name);
+                var description = (string)tool["description"];
+                Assert.LessOrEqual(description.Length, 2048, name);
+                StringAssert.IsMatch(@"(?m)^\s*Returns:", description, name);
+                StringAssert.DoesNotMatch(@"(?m)^\s*Args:", description, name);
+                foreach (var parameter in ((JObject)tool["inputSchema"]["properties"]).Properties())
+                {
+                    StringAssert.IsMatch("^[a-z][a-z0-9_]*$", parameter.Name, name);
+                    Assert.IsFalse(string.IsNullOrWhiteSpace((string)parameter.Value["description"]), $"{name} {parameter.Name}");
+                }
+            }
+            Assert.LessOrEqual(AgentTools.Instructions.Length, 2048);
+        }
+
+        [Test]
+        public void ToolsList_ListsAtMost30_AndTheCatalogServesTheRest()
+        {
+            var listed = (JArray)Send(Rpc("tools/list")).response["result"]["tools"];
+            var names = listed.Select(t => (string)t["name"]).ToList();
+            CollectionAssert.IsSubsetOf(Gateway, names);
+            Assert.LessOrEqual(names.Count(n => !Gateway.Contains(n)), 30, "at most 30 tools listed besides the catalog's");
+            Assert.IsFalse(listed.Any(CatalogOnly));
+
+            var every = EveryTool();
+            var hidden = every.Where(CatalogOnly).Select(t => (string)t["name"]).ToList();
+            CollectionAssert.AreEquivalent(new[] { "prompt_spark", "select", "upload_reference", "skybox_set" }, hidden);
+            CollectionAssert.AreEquivalent(every.Select(t => (string)t["name"]), names.Concat(hidden));
+
+            var rows = JObject.Parse(TextOf(CallTool("unity_tools_list", null)));
+            Assert.AreEqual(every.Count - Gateway.Length, (int)rows["total"], "the catalog leaves out its own tools");
+            var spark = rows["tools"].First(r => (string)r["name"] == "prompt_spark");
+            Assert.AreEqual("write", (string)spark["lane"]);
+            Assert.AreEqual(false, (bool)spark["listed"]);
+            Assert.AreEqual("read", (string)rows["tools"].First(r => (string)r["name"] == "scene_info")["lane"]);
+            Assert.AreEqual("delete", (string)rows["tools"].First(r => (string)r["name"] == "object_delete")["lane"]);
+        }
+
+        [Test]
+        public void ToolsSearch_FindsCatalogTools_WithTheirSchemas()
+        {
+            var found = JObject.Parse(TextOf(CallTool("unity_tools_search", new JObject { ["query"] = "skybox" })));
+            var first = found["results"].First();
+            Assert.AreEqual("skybox_set", (string)first["name"], found.ToString());
+            Assert.AreEqual("write", (string)first["permission"]);
+            Assert.AreEqual(false, (bool)first["listed"]);
+            Assert.IsNotNull(first["inputSchema"]["properties"]["texture"]);
+            Assert.IsFalse(found["results"].Any(r => ((string)r["name"]).StartsWith("unity_tool")), "the catalog never finds itself");
+
+            var limited = JObject.Parse(TextOf(CallTool("unity_tools_search", new JObject { ["query"] = "object", ["limit"] = 2 })));
+            Assert.AreEqual(2, ((JArray)limited["results"]).Count);
+            Assert.AreEqual(true, (bool)CallTool("unity_tools_search", new JObject())["isError"]);
+        }
+
+        [Test]
+        public void ToolExecute_RunsATool_OnlyInItsLane()
+        {
+            MotionLibrary.Reset();
+            var run = CallTool("unity_tool_execute_read", new JObject { ["name"] = "motions_find", ["parameters"] = new JObject { ["query"] = "casual walk", ["limit"] = 1 } });
+            Assert.IsNull(run["isError"], TextOf(run));
+            Assert.AreEqual(1, ((JArray)JObject.Parse(TextOf(run))["motions"]).Count);
+
+            var wrong = CallTool("unity_tool_execute_read", new JObject { ["name"] = "select", ["parameters"] = new JObject { ["paths"] = new JArray() } });
+            Assert.AreEqual(true, (bool)wrong["isError"]);
+            StringAssert.Contains("Call unity_tool_execute_write", TextOf(wrong));
+
+            var unknown = CallTool("unity_tool_execute_write", new JObject { ["name"] = "unity_tools_list" });
+            Assert.AreEqual(true, (bool)unknown["isError"]);
+            StringAssert.Contains("not in the catalog", TextOf(unknown));
+
+            ScenarioUserSettings.instance.AgentCanEditScene = false;
+            var refused = CallTool("unity_tool_execute_write", new JObject { ["name"] = "skybox_set", ["parameters"] = new JObject { ["material"] = "Assets/None.mat" } });
+            StringAssert.Contains("turned off", TextOf(refused), "the executor keeps the rules of a direct call");
+
+            var direct = CallTool("select", new JObject { ["paths"] = new JArray() });
+            Assert.IsNull(direct["isError"], "a catalog-only tool stays callable by its name");
+        }
+
+        /// <summary>The committed copy of the server's tools, which CI checks with components' mcp-check.</summary>
+        const string SnapshotPath = "tests/mcp/tools.json";
+        const string FreshSnapshotPath = "Library/ScenarioDevLogs/mcp/tools.json";
+
+        [Test]
+        public void ToolsSnapshot_MatchesTheServer()
+        {
+            var instructions = Send(Rpc("initialize", new JObject { ["clientInfo"] = new JObject { ["name"] = "Snapshot" } })).response["result"]["instructions"];
+            var snapshot = new JObject { ["instructions"] = instructions, ["tools"] = EveryTool() };
+            var fresh = snapshot.ToString(Newtonsoft.Json.Formatting.Indented).Replace("\r\n", "\n") + "\n";
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FreshSnapshotPath));
+            System.IO.File.WriteAllText(FreshSnapshotPath, fresh);
+            var committed = System.IO.File.Exists(SnapshotPath) ? System.IO.File.ReadAllText(SnapshotPath).Replace("\r\n", "\n") : "";
+            Assert.IsTrue(committed == fresh, $"{SnapshotPath} differs from the server's tools. If the change is intended, copy {FreshSnapshotPath} over it.");
+        }
+
         [Test]
         public void MotionsFind_SearchesTheLibrary_WithoutSigningIn()
         {

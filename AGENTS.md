@@ -53,7 +53,8 @@ In `Packages/com.scenario.unity/Editor/` (assembly `Scenario.Editor`):
   Ask box among them), `Styles/Scenario.uss`, `Icons/` (built by
   `tools/build_icons.py`).
 - `Agent/`: `AgentServer` (HTTP on 127.0.0.1, token, Origin and Host checks,
-  JSON-RPC), `AgentTools` (tool registry), `ClientSetup` (setup lines), `Ask`
+  JSON-RPC), `AgentTools` (tool registry, and the catalog that serves the
+  tools beyond the listed ones), `ClientSetup` (setup lines), `Ask`
   and `ClaudeCode` (a request from Unity run by the local Claude Code through
   the bridge).
 - `Unity/World.cs` (terrain from a heightmap, painted layers, scatter, sizing
@@ -146,6 +147,9 @@ uv run -q --with resvg-py tools/build_icons.py
 node tools/release/build-package.js
 node tools/release/check-package.js dist/com.scenario.unity-X.Y.Z.tgz X.Y.Z
 node --test "tests/tools/*.test.js"
+
+# The agent bridge's tools against the shared MCP standard (the snapshot the EditMode tests keep current)
+npx --yes github:scenario-labs/components#v0.3.0 mcp-check tests/mcp/tools.json
 ```
 
 `SCENARIO_UNITY_SERVICE=1` lets the service poll and import in batch mode;
@@ -154,7 +158,8 @@ node --test "tests/tools/*.test.js"
 
 CI (`.github/workflows/ci.yml`) runs the EditMode tests with GameCI when the
 Unity license secrets are set (`UNITY_LICENSE`, `UNITY_EMAIL`,
-`UNITY_PASSWORD`), and the commit and title checks on every pull request.
+`UNITY_PASSWORD`), `mcp-check` on `tests/mcp/tools.json`, and the commit and
+title checks on every pull request.
 
 ## Rules
 
@@ -163,6 +168,14 @@ Unity license secrets are set (`UNITY_LICENSE`, `UNITY_EMAIL`,
   environment variables, `RenderSettings.skybox`. Files they import go to a
   temporary `Assets/` folder they remove.
 - The window tests skip without a graphics device; run them before any UI change.
+- The agent bridge keeps scenario-labs/components' MCP standard
+  (`policy/mcp.md`): a title, the four hints and a `Returns:` line on every
+  tool, parameters described in `inputSchema` only, and at most 30 tools
+  listed (30 today: a new listed tool moves another to the catalog with
+  `CatalogOnly`). `tests/mcp/tools.json` is the server's tools as
+  `tools/list` sends them with `?toolsets=full`;
+  `AgentTests.ToolsSnapshot_MatchesTheServer` fails when it differs and writes
+  the fresh copy to `Library/ScenarioDevLogs/mcp/tools.json`, to copy over it.
 - No em dashes, in code, docs, commit messages and PR titles.
 - No credentials, session IDs, personal paths, account or project records, or
   spend anecdotes in code, docs, commits or PRs. Recorded fixtures carry fake

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -34,12 +35,28 @@ namespace Scenario.Editor.Agent
         sealed class Tool
         {
             public string Name;
+            public string Title;
             public string Description;
             public JObject Schema;
             public bool EditsScene;
+            // The four MCP hints, sent on every tool. Destructive: it removes or discards something.
             public bool ReadOnly;
+            public bool Destructive;
+            public bool Idempotent;
+            public bool OpenWorld;
+            /// <summary>Not in tools/list: served through the catalog, and still callable by name.</summary>
+            public bool CatalogOnly;
+            /// <summary>One of the catalog's own tools, which the catalog does not list, search or run.</summary>
+            public bool Gateway;
             public Func<JObject, Context, Task<JObject>> Run;
         }
+
+        // The catalog, named after scenario-mcp's own (scenario_tools_list, scenario_tool_execute_read...).
+        const string ToolsListName = "unity_tools_list";
+        const string ToolsSearchName = "unity_tools_search";
+        const string ExecutePrefix = "unity_tool_execute_";
+        /// <summary>The marker scenario-mcp puts on a tool that only its catalog serves.</summary>
+        const string ListingKey = "scenario.com/listing";
 
         public const string Instructions =
             "Scenario for Unity: generate images, video, 3D models, audio, PBR materials and skyboxes with Scenario models and put them in the open Unity project. " +
@@ -51,7 +68,8 @@ namespace Scenario.Editor.Agent
             "Scene objects are addressed by hierarchy path (Root/Child). Each scene edit is one Undo step the user can revert. " +
             "Walkable worlds: terrain_create (from a generated heightmap image and generated materials), ground_height to measure it, then generated models sized and grounded with object_set (height, ground), scattered with scatter or lined up with place_along, " +
             "make_walkable on bridges, stairs and platforms, atmosphere for the light and mood, a rigged and animated character turned into a player with make_playable, then play (walk) to playtest it. " +
-            "Look at the result with capture_view (around for four angles at once) after each stage.";
+            "Look at the result with capture_view (around for four angles at once) after each stage. " +
+            "More tools (prompt_spark, select, upload_reference, skybox_set) are in the catalog: unity_tools_list or unity_tools_search, then unity_tool_execute_<lane>.";
 
         /// <summary>
         /// Longest a tool call blocks. MCP clients commonly give up on a call after 60 s, so slower work
@@ -67,17 +85,31 @@ namespace Scenario.Editor.Agent
         static List<Tool> _tools;
         static List<Tool> Tools => _tools ?? (_tools = Build());
 
-        public static JArray List()
+        /// <summary>
+        /// What tools/list sends: the catalog's tools and the listed ones; with every (the bridge's
+        /// ?toolsets=full), the catalog-only ones too, marked as scenario-mcp marks them.
+        /// </summary>
+        public static JArray List(bool every = false) => new JArray(Tools.Where(t => every || !t.CatalogOnly).Select(ToolJson));
+
+        static JObject ToolJson(Tool t)
         {
-            return new JArray(Tools.Select(t =>
+            var tool = new JObject
             {
-                var tool = new JObject { ["name"] = t.Name, ["description"] = t.Description, ["inputSchema"] = t.Schema };
-                var annotations = new JObject();
-                if (t.ReadOnly) annotations["readOnlyHint"] = true;
-                if (t.EditsScene) annotations["destructiveHint"] = t.Name == "object_delete";
-                if (annotations.HasValues) tool["annotations"] = annotations;
-                return tool;
-            }));
+                ["name"] = t.Name,
+                ["title"] = t.Title,
+                ["description"] = t.Description,
+                ["inputSchema"] = t.Schema,
+                ["annotations"] = new JObject
+                {
+                    ["title"] = t.Title,
+                    ["readOnlyHint"] = t.ReadOnly,
+                    ["destructiveHint"] = t.Destructive,
+                    ["idempotentHint"] = t.Idempotent,
+                    ["openWorldHint"] = t.OpenWorld,
+                },
+            };
+            if (t.CatalogOnly) tool["_meta"] = new JObject { [ListingKey] = "catalog" };
+            return tool;
         }
 
         public static IEnumerable<string> Names => Tools.Select(t => t.Name);
@@ -85,7 +117,7 @@ namespace Scenario.Editor.Agent
         public static async Task<JObject> Call(string name, JObject arguments, Context context)
         {
             var tool = Tools.FirstOrDefault(t => t.Name == name);
-            if (tool == null) return Error($"Unknown tool {name}. Call tools/list.");
+            if (tool == null) return Error($"Unknown tool {name}. Call tools/list, or {ToolsSearchName} for the catalog.");
             if (tool.EditsScene && !ScenarioUserSettings.instance.AgentCanEditScene)
                 return Error("Scene edits are turned off in Scenario > Agent. Ask the user to turn them on.");
             var group = -1;
@@ -187,16 +219,62 @@ namespace Scenario.Editor.Agent
         {
             return new List<Tool>
             {
+                // The catalog first, as scenario-mcp registers it: a client that keeps only the first tools still reaches every one.
                 new Tool
                 {
-                    Name = "scenario_status", ReadOnly = true,
-                    Description = "Who is signed in, which Scenario project receives generations, spending state and limits, the Unity render pipeline and scene. Call this first.",
+                    Name = ToolsListName, Title = "List Unity Tools", ReadOnly = true, Idempotent = true, Gateway = true,
+                    Description = "Lists every tool of this Unity editor's Scenario server, including those not in tools/list (Prompt Spark, selecting in the editor, uploading a reference, setting the skybox). Free.\n" +
+                                  $"Returns: {{ total, tools: [{{ name, title, summary, lane (read, write or delete), listed }}] }}. Call a listed tool directly; for another, get its inputSchema from {ToolsSearchName}, then run it with {ExecutePrefix}<lane>.",
+                    Schema = Schema(None), Run = ToolsList,
+                },
+                new Tool
+                {
+                    Name = ToolsSearchName, Title = "Search Unity Tools", ReadOnly = true, Idempotent = true, Gateway = true,
+                    Description = "Finds tools of this Unity editor's Scenario server by keyword and gives their input schemas. It searches tools, not content: models_find finds models, assets_find project assets. Free.\n" +
+                                  $"Returns: {{ query, results: [{{ name, title, permission (read, write or delete), description, inputSchema, annotations, listed }}] }}. Run a result with the {ExecutePrefix}<permission> executor, or call it directly when listed is true.",
+                    Schema = Schema(new[] { "query" }, ("query", Str("Keywords for the operation to find, e.g. improve prompt or skybox.")),
+                        ("limit", Int("Most tools to return, 1 to 20, default 8."))),
+                    Run = ToolsSearch,
+                },
+                new Tool
+                {
+                    Name = ExecutePrefix + "read", Title = "Execute Read Tool", ReadOnly = true, OpenWorld = true, Gateway = true,
+                    Description = $"Runs a read-only tool of the catalog by name ({ToolsSearchName} gives names and schemas), as a direct call would. Tools of the write and delete lanes are refused, naming their executor. Call listed tools directly.\n" +
+                                  "Returns: the tool's own result.",
+                    Schema = Schema(new[] { "name" }, ("name", Str($"Tool name, as {ToolsListName} or {ToolsSearchName} gives it.")),
+                        ("parameters", Obj("The tool's arguments, matching its inputSchema."))),
+                    Run = Execute("read"),
+                },
+                new Tool
+                {
+                    Name = ExecutePrefix + "write", Title = "Execute Write Tool", Destructive = true, OpenWorld = true, Gateway = true,
+                    Description = "Runs a tool of the write lane by name: it changes the project or the scene, or spends Creative Units (prompt_spark), with the same approval and money rules as a direct call. Tools of the read and delete lanes are refused, naming their executor. Call listed tools directly.\n" +
+                                  "Returns: the tool's own result.",
+                    Schema = Schema(new[] { "name" }, ("name", Str($"Tool name, as {ToolsListName} or {ToolsSearchName} gives it.")),
+                        ("parameters", Obj("The tool's arguments, matching its inputSchema."))),
+                    Run = Execute("write"),
+                },
+                new Tool
+                {
+                    Name = ExecutePrefix + "delete", Title = "Execute Delete Tool", Destructive = true, OpenWorld = true, Gateway = true,
+                    Description = "Runs a destructive tool by name, as a direct call would. Confirm with the user first. Tools of the read and write lanes are refused, naming their executor.\n" +
+                                  "Returns: the tool's own result.",
+                    Schema = Schema(new[] { "name" }, ("name", Str($"Tool name, as {ToolsListName} or {ToolsSearchName} gives it.")),
+                        ("parameters", Obj("The tool's arguments, matching its inputSchema."))),
+                    Run = Execute("delete"),
+                },
+                new Tool
+                {
+                    Name = "scenario_status", Title = "Scenario Status", ReadOnly = true, Idempotent = true,
+                    Description = "Who is signed in, which Scenario project receives generations, spending state and limits, the Unity render pipeline and scene. Call this first.\n" +
+                                  "Returns: { signed_in, ready, account, team, project, plan, spending (on or off), spent_today_cu, agent_limits, unity (version, render_pipeline, mode, active_scene), catalog_models, output_root, output_types }, and next when the user must sign in or pick a project.",
                     Schema = Schema(None), Run = Status,
                 },
                 new Tool
                 {
-                    Name = "models_find", ReadOnly = true,
-                    Description = "Find Scenario models. Search the catalog by text, output type and capability, or pass recommended for Scenario's recommended models for the capability.",
+                    Name = "models_find", Title = "Find Models", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Description = "Find Scenario models. Search the catalog by text, output type and capability, or pass recommended for Scenario's recommended models for the capability.\n" +
+                                  "Returns: { models: [{ id, name, provider, output_type, capabilities, description, featured, team_model, legacy, added }], quick_picks, hint }; with recommended, { capability or output_type, ranked: [{ rank, model_id, name, explanation }] }.",
                     Schema = Schema(None,
                         ("query", Str("Words to match: name, provider, style.")),
                         ("output_type", Str("image, video, model3d, motion, audio, material, skybox or all.", Types)),
@@ -209,15 +287,17 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "model_schema", ReadOnly = true,
-                    Description = "The inputs a model takes: names, types, options, ranges, defaults, which inputs are files (and their kind), and the presets the plugin applies.",
+                    Name = "model_schema", Title = "Model Inputs", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Description = "The inputs a model takes: names, types, options, ranges, defaults, which inputs are files (and their kind), and the presets the plugin applies.\n" +
+                                  "Returns: { model_id, name, output_type, prompt_field, prompt_spark, presets, fields: [{ name, type, required, label, description, default, options, min, max, file_kind, max_items, changes_price }] }.",
                     Schema = Schema(new[] { "model_id" }, ("model_id", Str("Model id, e.g. model_openai-gpt-image-2-5-sunburst."))),
                     Run = ModelSchema,
                 },
                 new Tool
                 {
-                    Name = "estimate", ReadOnly = true,
-                    Description = "Free price check in Creative Units for a model or workflow run with these parameters. Nothing is generated. The quote is valid 10 minutes.",
+                    Name = "estimate", Title = "Estimate Price", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Description = "Free price check in Creative Units for a model or workflow run with these parameters. Nothing is generated. The quote is valid 10 minutes.\n" +
+                                  "Returns: { cu, model_id or workflow_id, parameters (the payload generate would send), quote_valid_seconds, approval, spending }.",
                     Schema = Schema(None,
                         ("model_id", Str("Model id.")),
                         ("workflow_id", Str("Workflow id, instead of model_id.")),
@@ -226,8 +306,9 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "generate",
-                    Description = "Paid. Generates with a Scenario model, waits up to 45 s, imports the result into Assets and places it in the scene (on target when given). Returns Unity asset paths and scene object paths. A slower job answers \"still running\" with its local_id: it imports and places itself when done, and jobs with wait_seconds follows it. Above the user's limit it waits for approval in Unity. Never call it again for the same request after an unknown outcome: call jobs.",
+                    Name = "generate", Title = "Generate", OpenWorld = true,
+                    Description = "Paid. Generates with a Scenario model, waits up to 45 s, imports the result into Assets and places it in the scene (on target when given). A slower job answers \"still running\" with its local_id: it imports and places itself when done, and jobs with wait_seconds follows it. Above the user's limit it waits for approval in Unity. Never call it again for the same request after an unknown outcome: call jobs.\n" +
+                                  "Returns: the job: { local_id, job_id, state, model, prompt, quoted_cu, charged_cu, asset_ids, files (Unity asset paths), placed (hierarchy paths), error, progress }, and next while it is still running.",
                     Schema = Schema(new[] { "model_id" },
                         ("model_id", Str("Model id.")),
                         ("parameters", Obj("Model parameters from model_schema. File inputs take Scenario asset ids or Unity asset paths.")),
@@ -242,8 +323,9 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "workflow_run",
-                    Description = "Paid. Runs a Scenario workflow (see workflows_find) with its inputs, waits up to 45 s and imports the outputs; a slower run is followed with jobs. Same approval and money rules as generate.",
+                    Name = "workflow_run", Title = "Run Workflow", OpenWorld = true,
+                    Description = "Paid. Runs a Scenario workflow (see workflows_find) with its inputs, waits up to 45 s and imports the outputs; a slower run is followed with jobs. Same approval and money rules as generate.\n" +
+                                  "Returns: the job, as generate returns it: local_id, state, asset_ids, files, and next while it is still running.",
                     Schema = Schema(new[] { "workflow_id" },
                         ("workflow_id", Str("Workflow id.")),
                         ("inputs", Obj("Workflow inputs by name. File inputs take Scenario asset ids or Unity asset paths.")),
@@ -254,15 +336,17 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "workflows_find", ReadOnly = true,
-                    Description = "Lists Scenario workflows: the team's own, or featured public ones, with their inputs.",
+                    Name = "workflows_find", Title = "Find Workflows", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Description = "Lists Scenario workflows: the team's own, or featured public ones, with their inputs.\n" +
+                                  "Returns: { workflows: [{ id, name, description, inputs, output_kinds }] }.",
                     Schema = Schema(None, ("query", Str("Words to match.")), ("scope", Str("team or featured (default featured).", "team", "featured"))),
                     Run = WorkflowsFind,
                 },
                 new Tool
                 {
-                    Name = "motions_find", ReadOnly = true,
-                    Description = "Searches Meshy's motion library (walks, runs, attacks, dances, idles...). Pass a motion's id as actionId to model_meshy-animation. Free, works offline.",
+                    Name = "motions_find", Title = "Find Motions", ReadOnly = true, Idempotent = true,
+                    Description = "Searches Meshy's motion library (walks, runs, attacks, dances, idles...). Pass a motion's id as actionId to model_meshy-animation. Free, works offline.\n" +
+                                  "Returns: { total, motions: [{ id, name, category, group }], categories }.",
                     Schema = Schema(None,
                         ("query", Str("Words to match in the motion's name or group, e.g. sword attack.")),
                         ("category", Str("Walk and run, Daily actions, Fighting, Body movements or Dancing; empty searches all.")),
@@ -271,16 +355,18 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "jobs", ReadOnly = true,
-                    Description = "Recent requests from this Unity project with state, cost, files and placed objects. Give local_id or job_id to get one, and wait_seconds to wait for it to finish (call again while it says still running).",
+                    Name = "jobs", Title = "Jobs", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Description = "Recent requests from this Unity project with state, cost, files and placed objects. Give local_id or job_id to get one, and wait_seconds to wait for it to finish (call again while it says still running).\n" +
+                                  "Returns: one job { local_id, job_id, state, model, prompt, quoted_cu, charged_cu, asset_ids, files, placed, error, progress }, with next while it runs; or { jobs: [...] }, newest first.",
                     Schema = Schema(None, ("local_id", Str("Ledger id from generate.")), ("job_id", Str("Scenario job id.")),
                         ("wait_seconds", Int("Wait up to this long, at most 45, for the job to finish.")), ("limit", Int("Rows to list, default 10."))),
                     Run = Jobs,
                 },
                 new Tool
                 {
-                    Name = "import_asset",
-                    Description = "Imports existing Scenario assets (by id) into the Unity project, optionally placing them. Free.",
+                    Name = "import_asset", Title = "Import Scenario Assets", OpenWorld = true,
+                    Description = "Imports existing Scenario assets (by id) into the Unity project, optionally placing them. Free.\n" +
+                                  "Returns: { files (Unity asset paths), selection (the scene objects selected afterwards) }.",
                     Schema = Schema(new[] { "asset_ids" }, ("asset_ids", Arr("string", "Scenario asset ids.")),
                         ("output_type", Str("How it lands; defaults to the asset's kind.", Types)), ("place", Bool("Place in the scene (default false).")),
                         ("target", Str("Hierarchy path to apply it to."))),
@@ -288,37 +374,42 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "upload_reference",
-                    Description = "Uploads a reference to Scenario and returns its asset id (free): a Unity asset path, a scene object (exported as GLB), a capture of the Scene view or main camera, or a file path.",
+                    Name = "upload_reference", Title = "Upload Reference", OpenWorld = true, CatalogOnly = true,
+                    Description = "Uploads a reference to Scenario and returns its asset id (free): a Unity asset path, a scene object (exported as GLB), a capture of the Scene view or main camera, or a file path.\n" +
+                                  "Returns: { asset_id }.",
                     Schema = Schema(None, ("asset_path", Str("Unity asset path, e.g. Assets/Art/hero.png.")), ("object_path", Str("Scene object to export as GLB.")),
                         ("capture", Str("scene_view or main_camera.", "scene_view", "main_camera")), ("file_path", Str("Absolute path of a file."))),
                     Run = Upload,
                 },
                 new Tool
                 {
-                    Name = "prompt_spark",
-                    Description = "Paid (a few CU). Rewrites a prompt for a given model with Scenario's Prompt Spark. Returns the improved prompt; nothing is generated.",
+                    Name = "prompt_spark", Title = "Improve Prompt", OpenWorld = true, CatalogOnly = true,
+                    Description = "Paid (a few CU). Rewrites a prompt for a given model with Scenario's Prompt Spark. Returns the improved prompt; nothing is generated.\n" +
+                                  "Returns: { prompt (the improved prompt), cu (its price) }.",
                     Schema = Schema(new[] { "model_id", "prompt" }, ("model_id", Str("Model the prompt is for.")), ("prompt", Str("The prompt to improve."))),
                     Run = PromptSpark,
                 },
                 new Tool
                 {
-                    Name = "scene_info", ReadOnly = true,
-                    Description = "Open scenes, the hierarchy (paths and components), the selection, render pipeline and 2D or 3D mode.",
+                    Name = "scene_info", Title = "Scene Info", ReadOnly = true, Idempotent = true,
+                    Description = "Open scenes, the hierarchy (paths and components), the selection, render pipeline and 2D or 3D mode.\n" +
+                                  "Returns: { scenes: [{ name, path, loaded, dirty, active }], objects: [{ path, components, active, children }], selection, render_pipeline, mode, scene_view_pivot, truncated }.",
                     Schema = Schema(None, ("depth", Int("Hierarchy depth, default 3.")), ("max_objects", Int("Default 150."))),
                     Run = SceneInfo,
                 },
                 new Tool
                 {
-                    Name = "object_get", ReadOnly = true,
-                    Description = "One scene object: transform, components, and with properties=true their editable serialized properties.",
+                    Name = "object_get", Title = "Get Object", ReadOnly = true, Idempotent = true,
+                    Description = "One scene object: transform, components, and with properties=true their editable serialized properties.\n" +
+                                  "Returns: { path, active, tag, layer, position, rotation, scale, children, components: [{ type, enabled, properties }] }.",
                     Schema = Schema(new[] { "path" }, ("path", Str("Hierarchy path.")), ("properties", Bool("Include component properties."))),
                     Run = ObjectGet,
                 },
                 new Tool
                 {
-                    Name = "object_create", EditsScene = true,
-                    Description = "Creates an empty object, a primitive or a prefab instance in the active scene.",
+                    Name = "object_create", Title = "Create Object", EditsScene = true,
+                    Description = "Creates an empty object, a primitive or a prefab instance in the active scene.\n" +
+                                  "Returns: { path }, with position and size when height or ground is given, and note when there is no ground below.",
                     Schema = Schema(null, ("name", Str("Object name.")),
                         ("primitive", Str("cube, sphere, capsule, cylinder, plane or quad. Omit for an empty object.", "cube", "sphere", "capsule", "cylinder", "plane", "quad")),
                         ("prefab", Str("Asset path of a prefab or model to instantiate.")), ("parent", Str("Parent hierarchy path.")),
@@ -328,8 +419,9 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "object_set", EditsScene = true,
-                    Description = "Changes an object's name, active state, parent, transform, tag or layer, and can give it collision.",
+                    Name = "object_set", Title = "Change Object", EditsScene = true, Idempotent = true,
+                    Description = "Changes an object's name, active state, parent, transform, tag or layer, and can give it collision.\n" +
+                                  "Returns: { path }, with position and size when height or ground is given, colliders_added when collider is given, and notes.",
                     Schema = Schema(new[] { "path" }, ("path", Str("Hierarchy path.")), ("name", Str("New name.")), ("active", Bool("Active state.")),
                         ("parent", Str("New parent path, or empty for the scene root.")), ("position", Vec("Position.")), ("rotation", Vec("Euler angles.")),
                         ("scale", Vec("Local scale.")), ("local", Bool("Position and rotation in parent space (default false).")), ("tag", Str("Tag.")), ("layer", Str("Layer name.")),
@@ -339,75 +431,85 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "component_add", EditsScene = true,
-                    Description = "Adds a component by type name (Light, Rigidbody, AudioSource, BoxCollider, or any script).",
+                    Name = "component_add", Title = "Add Component", EditsScene = true,
+                    Description = "Adds a component by type name (Light, Rigidbody, AudioSource, BoxCollider, or any script).\n" +
+                                  "Returns: { path, type }, with note when it was already there.",
                     Schema = Schema(new[] { "path", "type" }, ("path", Str("Hierarchy path.")), ("type", Str("Component type name."))),
                     Run = ComponentAdd,
                 },
                 new Tool
                 {
-                    Name = "component_set", EditsScene = true,
-                    Description = "Sets a component property: a serialized property path (m_Intensity, m_Color) or a public C# property (intensity, color). Values: numbers, booleans, strings, enums by name, [x,y,z] vectors, colors as [r,g,b,a] or #RRGGBB, asset paths or hierarchy paths for references.",
+                    Name = "component_set", Title = "Set Component Property", EditsScene = true, Idempotent = true,
+                    Description = "Sets a component property: a serialized property path (m_Intensity, m_Color) or a public C# property (intensity, color). Values: numbers, booleans, strings, enums by name, [x,y,z] vectors, colors as [r,g,b,a] or #RRGGBB, asset paths or hierarchy paths for references.\n" +
+                                  "Returns: { path, property, value } as set.",
                     Schema = Schema(new[] { "path", "type", "property", "value" }, ("path", Str("Hierarchy path.")), ("type", Str("Component type name.")),
                         ("property", Str("Property name or serialized path.")), ("value", new JObject { ["description"] = "New value." })),
                     Run = ComponentSet,
                 },
                 new Tool
                 {
-                    Name = "object_delete", EditsScene = true,
-                    Description = "Deletes a scene object (undoable).",
+                    Name = "object_delete", Title = "Delete Object", EditsScene = true, Destructive = true,
+                    Description = "Deletes a scene object (undoable).\n" +
+                                  "Returns: { deleted: the object's hierarchy path }.",
                     Schema = Schema(new[] { "path" }, ("path", Str("Hierarchy path."))),
                     Run = ObjectDelete,
                 },
                 new Tool
                 {
-                    Name = "select",
-                    Description = "Selects objects or assets in the editor and frames them in the Scene view.",
+                    Name = "select", Title = "Select", Idempotent = true, CatalogOnly = true,
+                    Description = "Selects objects or assets in the editor and frames them in the Scene view.\n" +
+                                  "Returns: { selected: how many objects and assets were found and selected }.",
                     Schema = Schema(new[] { "paths" }, ("paths", Arr("string", "Hierarchy paths or asset paths."))),
                     Run = Select,
                 },
                 new Tool
                 {
-                    Name = "material_assign", EditsScene = true,
-                    Description = "Sets a material asset on an object's renderer.",
+                    Name = "material_assign", Title = "Assign Material", EditsScene = true, Idempotent = true,
+                    Description = "Sets a material asset on an object's renderer.\n" +
+                                  "Returns: { renderers: how many renderers got the material }.",
                     Schema = Schema(new[] { "path", "material" }, ("path", Str("Hierarchy path.")), ("material", Str("Material asset path.")),
                         ("index", Int("Material slot, default 0.")), ("children", Bool("Also on child renderers."))),
                     Run = MaterialAssign,
                 },
                 new Tool
                 {
-                    Name = "skybox_set", EditsScene = true,
-                    Description = "Sets the scene skybox from a panorama texture or a skybox material asset.",
+                    Name = "skybox_set", Title = "Set Skybox", EditsScene = true, CatalogOnly = true,
+                    Description = "Sets the scene skybox from a panorama texture or a skybox material asset.\n" +
+                                  "Returns: { material: the skybox material's asset path, note }.",
                     Schema = Schema(None, ("texture", Str("Panorama texture asset path.")), ("material", Str("Skybox material asset path."))),
                     Run = SkyboxSet,
                 },
                 new Tool
                 {
-                    Name = "assets_find", ReadOnly = true,
-                    Description = "Finds project assets by name, type (Texture2D, Material, Prefab, AudioClip, VideoClip, Model, Scene), folder or label (Scenario marks every generated asset).",
+                    Name = "assets_find", Title = "Find Assets", ReadOnly = true, Idempotent = true,
+                    Description = "Finds project assets by name, type (Texture2D, Material, Prefab, AudioClip, VideoClip, Model, Scene), folder or label (Scenario marks every generated asset).\n" +
+                                  "Returns: { assets: [{ path, type }], total }.",
                     Schema = Schema(None, ("query", Str("Name words.")), ("type", Str("Asset type.")), ("folder", Str("Folder, e.g. Assets/Scenario.")),
                         ("label", Str("Asset label, e.g. Scenario.")), ("limit", Int("Default 50."))),
                     Run = AssetsFind,
                 },
                 new Tool
                 {
-                    Name = "scene_save", EditsScene = true,
-                    Description = "Saves the open scenes. An untitled scene needs a path (Assets/Scenes/Name.unity).",
+                    Name = "scene_save", Title = "Save Scenes", EditsScene = true, Idempotent = true,
+                    Description = "Saves the open scenes. An untitled scene needs a path (Assets/Scenes/Name.unity).\n" +
+                                  "Returns: { saved: the active scene's path }.",
                     Schema = Schema(None, ("path", Str("Path for an untitled active scene."))),
                     Run = SceneSave,
                 },
                 new Tool
                 {
-                    Name = "console_logs", ReadOnly = true,
-                    Description = "Recent Unity console messages since the bridge started.",
+                    Name = "console_logs", Title = "Console Logs", ReadOnly = true, Idempotent = true,
+                    Description = "Recent Unity console messages since the bridge started.\n" +
+                                  "Returns: { messages: [{ type, message, where }] }, oldest first.",
                     Schema = Schema(None, ("limit", Int("Default 30.")), ("level", Str("all, warning or error.", "all", "warning", "error"))),
                     Run = ConsoleLogs,
                 },
                 new Tool
                 {
-                    Name = "capture_view", ReadOnly = true,
+                    Name = "capture_view", Title = "Capture View", ReadOnly = true, Idempotent = true, OpenWorld = true,
                     Description = "Renders the Scene view, the main camera or a given camera and returns the image, so you can see the result. " +
-                                  "around gives four three-quarter views of an object or point in one 2 x 2 image (south-west, south-east, north-west, north-east); from and at give one view from any point. Optionally uploads it to Scenario as a reference.",
+                                  "around gives four three-quarter views of an object or point in one 2 x 2 image (south-west, south-east, north-west, north-east); from and at give one view from any point. Optionally uploads it to Scenario as a reference.\n" +
+                                  "Returns: the PNG image, then { file, views or from, note, asset_id when uploaded }.",
                     Schema = Schema(None, ("source", Str("scene_view, main_camera, or a camera's hierarchy path (default main_camera, then scene_view, then an overview of the open scenes).")),
                         ("around", new JObject { ["description"] = "Object path or [x, y, z]: four views around it in one image." }),
                         ("from", Vec("Eye position [x, y, z] for a single view; a point under the terrain is raised to 1.7 m above it.")), ("at", new JObject { ["description"] = "What the view from looks at: object path or [x, y, z]." }),
@@ -417,9 +519,10 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "terrain_create", EditsScene = true,
+                    Name = "terrain_create", Title = "Create Terrain", EditsScene = true,
                     Description = "Creates walkable ground: a Unity Terrain with a collider, shaped by a heightmap image (generate one first: a top-down grayscale heightmap, white is high) or by gentle noise, " +
-                                  "with flat areas for buildings and ground materials (generated PBR materials or textures) painted by height and slope. The first layer covers everything else.",
+                                  "with flat areas for buildings and ground materials (generated PBR materials or textures) painted by height and slope. The first layer covers everything else.\n" +
+                                  "Returns: { path, data (the TerrainData asset), corner, size, ground_height [min, max], layers, next, notes }.",
                     Schema = Schema(None, ("name", Str("Object name, default Terrain.")), ("heightmap", Str("Image asset path (Assets/...). Omit for rolling noise.")),
                         ("size", Vec("[width, max height, length] in meters, default [200, 30, 200].")), ("center", Vec("World position of the terrain's center at its lowest level, default [0, 0, 0].")),
                         ("resolution", Int("Heightmap resolution: 129, 257, 513 (default) or 1025.")), ("smoothing", Int("Blur passes against stair steps from 8-bit images, default 2.")),
@@ -431,9 +534,10 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "scatter", EditsScene = true,
+                    Name = "scatter", Title = "Scatter Models", EditsScene = true,
                     Description = "Places many copies of a model on the ground in one call: random positions in an area, random turn, a size range in meters, slopes and keep-clear zones avoided, colliders added. " +
-                                  "For trees, rocks, grass clumps, lanterns. Copies go under one group object.",
+                                  "For trees, rocks, grass clumps, lanterns. Copies go under one group object.\n" +
+                                  "Returns: { group, placed, rejected_spots, note }.",
                     Schema = Schema(new[] { "source" }, ("source", Str("Prefab or model asset path, or a scene object to copy.")), ("count", Int("How many, default 10.")),
                         ("center", Pair("[x, z] center of the area, default [0, 0].")), ("area", Pair("[width, length] in meters, default [50, 50].")),
                         ("on", Str("Ground object path (a terrain): only its surface counts. Default: any collider.")),
@@ -448,9 +552,10 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "ground_height", ReadOnly = true,
+                    Name = "ground_height", Title = "Measure Ground", ReadOnly = true, Idempotent = true,
                     Description = "Measures the ground and changes nothing: height, slope and surface at points [x, z], or a profile along a line (from, to) with its steepest slope and biggest step. " +
-                                  "Use it before placing things: a ravine's depth and both rims for a bridge, heights for flat_areas, whether a path is walkable (slopes under 50 degrees, steps under the player's step height).",
+                                  "Use it before placing things: a ravine's depth and both rims for a bridge, heights for flat_areas, whether a path is walkable (slopes under 50 degrees, steps under the player's step height).\n" +
+                                  "Returns: { points: [{ at, height, slope, surface }] }, and for a line { line: { from, to, length, step, heights, lowest, highest, steepest_slope, biggest_step, no_ground } }.",
                     Schema = Schema(None, ("points", new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "number" } }, ["description"] = "Points [x, z], up to 200." }),
                         ("from", Pair("Line start [x, z].")), ("to", Pair("Line end [x, z].")), ("step", Num("Meters between line samples, default 1.")),
                         ("on", Str("Only this object's surface (a terrain). Default: the highest collider."))),
@@ -458,9 +563,10 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "make_walkable", EditsScene = true,
+                    Name = "make_walkable", Title = "Make Walkable", EditsScene = true, Idempotent = true,
                     Description = "Makes a generated bridge, ramp, stairs or platform walkable in one call: invisible colliders follow its deck with holes bridged and bumps smoothed, side rails keep the player on it, " +
-                                  "short ramps join each end to the ground beyond, and its own mesh colliders are turned off. Returns where the deck starts and ends and how each end meets the ground. Run it again after moving the object.",
+                                  "short ramps join each end to the ground beyond, and its own mesh colliders are turned off. Run it again after moving the object.\n" +
+                                  "Returns: { walkway, length, width, start and end (where the deck starts and ends and how it meets the ground: { deck, ground_beyond, joined: ramp, level or no }), holes_bridged, bumps_smoothed, own_colliders_off, next, notes }.",
                     Schema = Schema(new[] { "target" }, ("target", Str("Hierarchy path of the bridge or platform.")),
                         ("from", Pair("Walking line start [x, z]. Default: one end of the object's long side.")), ("to", Pair("Walking line end [x, z].")),
                         ("width", Num("Walking width in meters. Default: measured on the deck.")), ("rails", Bool("Invisible side rails, default true.")),
@@ -470,9 +576,10 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "place_along", EditsScene = true,
+                    Name = "place_along", Title = "Place Along a Path", EditsScene = true,
                     Description = "Places copies of a model at even spacing along a path, beside it or on it: lanterns or fence posts lining a trail, torches on a bridge, stepping stones. " +
-                                  "Copies sit on the ground (or a deck), face the path and get colliders; light adds a point light to each. Copies go under one group object.",
+                                  "Copies sit on the ground (or a deck), face the path and get colliders; light adds a point light to each. Copies go under one group object.\n" +
+                                  "Returns: { group, placed, path_length, positions, rejected_spots }.",
                     Schema = Schema(new[] { "source", "path" }, ("source", Str("Prefab or model asset path, or a scene object to copy.")),
                         ("path", new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "number" } }, ["description"] = "Path points [x, z] in walking order, at least two." }),
                         ("spacing", Num("Meters between copies along the path, default 6.")), ("offset", Num("Meters to the side of the path, default 2; 0 puts copies on it.")),
@@ -487,9 +594,10 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "atmosphere", EditsScene = true,
+                    Name = "atmosphere", Title = "Set Atmosphere", EditsScene = true, Idempotent = true,
                     Description = "Sets the light and mood in one call. A preset (golden_hour, midday, overcast, misty_morning, sunset, night) sets the sun's angle, color and strength, fog and ambient light, " +
-                                  "and in URP a post-processing volume (tone mapping, exposure, contrast, saturation, warmth, bloom, vignette) that the scene's cameras render. Any value can be set alone or on top of a preset. Check it with capture_view.",
+                                  "and in URP a post-processing volume (tone mapping, exposure, contrast, saturation, warmth, bloom, vignette) that the scene's cameras render. Any value can be set alone or on top of a preset. Check it with capture_view.\n" +
+                                  "Returns: { sun, sun_elevation, sun_azimuth, fog, ambient, volume, profile, notes, next }.",
                     Schema = Schema(None, ("preset", Str("Starting look.", Atmosphere.Presets.Keys.ToArray())),
                         ("sun_elevation", Num("Degrees above the horizon.")), ("sun_azimuth", Num("Compass degrees the sunlight travels toward (0 is north, +z).")),
                         ("sun_color", new JObject { ["description"] = "#RRGGBB or [r, g, b]." }), ("sun_intensity", Num("Sun strength, about 0.2 (moonlight) to 2 (hard sun).")),
@@ -502,10 +610,11 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "make_playable", EditsScene = true,
+                    Name = "make_playable", Title = "Make Playable", EditsScene = true,
                     Description = "Turns a rigged, animated character in the scene into a third-person player: WASD or gamepad to walk, Shift to run, Space to jump, a follow camera. " +
                                   "Builds an Animator Controller from its motions (idle, walk, run, jump), sizes the character, and matches speeds to the clips so feet do not slide. " +
-                                  "Motions: Unity asset paths of animation results (the Animate step or model_meshy-animation with a motions_find id), or state names in its controller; found by name when omitted.",
+                                  "Motions: Unity asset paths of animation results (the Animate step or model_meshy-animation with a motions_find id), or state names in its controller; found by name when omitted.\n" +
+                                  "Returns: { player, position, height, walk_speed, run_speed, controller, motions, controls, camera, notes }.",
                     Schema = Schema(new[] { "character" }, ("character", Str("Hierarchy path of the rigged character.")),
                         ("idle", Str("Idle motion.")), ("walk", Str("Walk motion (required unless it can be found by name).")), ("run", Str("Run motion.")), ("jump", Str("Jump motion.")),
                         ("height", Num("Character height in meters. Default: kept when 1.2 to 2.6 m, else 1.8 m.")),
@@ -517,10 +626,11 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "play",
+                    Name = "play", Title = "Play Mode", Destructive = true,
                     Description = "Play mode: start, stop, status, walk (playtest: the player walks or runs through waypoints and the result says which were reached, falls, jumps, time) and record (PNG frames of the main camera at a fixed frame rate). " +
                                   "Walk and record start Play mode when needed and keep running in Unity: a call answers within 45 s, and if the walk or recording is not over, status with wait_seconds returns its result. " +
-                                  "Edits made in Play mode are lost when it stops.",
+                                  "Edits made in Play mode are lost when it stops.\n" +
+                                  "Returns: { playing, players: [{ path, position, grounded, falls }] }; a finished walk { reached, falls, jumps, seconds, longest_stuck, start, end, summary, frames, folder }, a recording { frames, folder, encode }; one still running adds running and next.",
                     Schema = Schema(new[] { "action" }, ("action", Str("start, stop, status, walk or record.", "start", "stop", "status", "walk", "record")),
                         ("wait_seconds", Int("Status: wait up to this long, at most 45, for a running walk or recording to end.")),
                         ("player", Str("Player path, default the first ScenarioPlayer.")),
@@ -533,6 +643,89 @@ namespace Scenario.Editor.Agent
                 },
             };
         }
+
+        // --- Catalog ----------------------------------------------------------------------------
+
+        static IEnumerable<Tool> Catalog => Tools.Where(t => !t.Gateway);
+
+        /// <summary>The executor that runs a tool, from its hints: read, write or delete.</summary>
+        static string Lane(Tool t) => t.ReadOnly ? "read" : t.Destructive ? "delete" : "write";
+
+        /// <summary>The first line of a description, cut at 120 characters, as scenario-mcp's catalog sums it up.</summary>
+        static string Summary(string description)
+        {
+            var first = description.Split('\n')[0].Trim();
+            return first.Length <= 120 ? first : first.Substring(0, 119) + "…";
+        }
+
+        static Task<JObject> ToolsList(JObject args, Context context)
+        {
+            var tools = new JArray(Catalog.Select(t => new JObject
+            {
+                ["name"] = t.Name,
+                ["title"] = t.Title,
+                ["summary"] = Summary(t.Description),
+                ["lane"] = Lane(t),
+                ["listed"] = !t.CatalogOnly,
+            }));
+            return Task.FromResult(Ok(new JObject { ["total"] = tools.Count, ["tools"] = tools }));
+        }
+
+        static Task<JObject> ToolsSearch(JObject args, Context context)
+        {
+            var query = Need(args, "query").Trim();
+            var limit = Math.Max(1, Math.Min(20, I_(args, "limit", 8)));
+            var results = Catalog
+                .Select(t => (tool: t, score: Score(t, query)))
+                .Where(x => x.score > 0)
+                .OrderByDescending(x => x.score).ThenBy(x => x.tool.Name, StringComparer.Ordinal)
+                .Take(limit)
+                .Select(x => new JObject
+                {
+                    ["name"] = x.tool.Name,
+                    ["title"] = x.tool.Title,
+                    ["permission"] = Lane(x.tool),
+                    ["description"] = x.tool.Description,
+                    ["inputSchema"] = x.tool.Schema,
+                    ["annotations"] = ToolJson(x.tool)["annotations"],
+                    ["listed"] = !x.tool.CatalogOnly,
+                });
+            return Task.FromResult(Ok(new JObject { ["query"] = query, ["results"] = new JArray(results) }));
+        }
+
+        /// <summary>
+        /// scenario-mcp's catalog ranking: 20 when a query of two words or more appears whole in the
+        /// name, title or description, then for each word 12 for the exact name or 8 within it, 4 for a
+        /// word of the title and 2 for a word of the description that starts with it. 0 is no match.
+        /// </summary>
+        static int Score(Tool tool, string query)
+        {
+            var name = tool.Name.ToLowerInvariant();
+            var title = tool.Title.ToLowerInvariant();
+            var description = tool.Description.ToLowerInvariant();
+            var phrase = query.ToLowerInvariant().Trim();
+            // Words keep only [a-z0-9_], so they are safe in a pattern.
+            var words = Regex.Split(phrase, "[^a-z0-9_]+").Where(w => w.Length > 0).ToList();
+            var score = words.Count >= 2 && (name.Contains(phrase) || title.Contains(phrase) || description.Contains(phrase)) ? 20 : 0;
+            foreach (var word in words)
+            {
+                if (name == word) score += 12;
+                else if (name.Contains(word)) score += 8;
+                if (Regex.IsMatch(title, @"\b" + word)) score += 4;
+                if (Regex.IsMatch(description, @"\b" + word)) score += 2;
+            }
+            return score;
+        }
+
+        /// <summary>An executor: runs a catalog tool of its lane by name, through Call like a direct call.</summary>
+        static Func<JObject, Context, Task<JObject>> Execute(string lane) => (args, context) =>
+        {
+            var name = Need(args, "name");
+            var tool = Catalog.FirstOrDefault(t => t.Name == name);
+            if (tool == null) throw new ToolError($"Tool \"{name}\" is not in the catalog. Use {ToolsSearchName} to find available tools.");
+            if (Lane(tool) != lane) throw new ToolError($"Tool \"{name}\" is a {Lane(tool)}-class tool. Call {ExecutePrefix}{Lane(tool)} with the same parameters.");
+            return Call(name, args["parameters"] as JObject ?? new JObject(), context);
+        };
 
         // --- Scenario tools ---------------------------------------------------------------------
 

@@ -1,0 +1,1761 @@
+{
+  "instructions": "Scenario for Unity: generate images, video, 3D models, audio, PBR materials and skyboxes with Scenario models and put them in the open Unity project. Flow: scenario_status, then models_find (add recommended for Scenario's picks), model_schema, estimate (free), generate (paid: it waits, imports and places the result, and returns Unity asset paths and scene object paths). Then capture_view to look at the scene. Inputs that take files accept Scenario asset ids or Unity asset paths (Assets/...), uploaded for you. Money rules: a paid call is never retried by the bridge. If generate reports an unknown outcome, call jobs instead of generating again. Calls above the user's limit wait for approval in Unity. No call blocks longer than 45 s: slow work (3D, video, audio, a long playtest) answers \"still running\" and names the call that follows it (jobs or play status, with wait_seconds). For a batch, call generate with wait false for each request, then jobs with wait_seconds. Scene objects are addressed by hierarchy path (Root/Child). Each scene edit is one Undo step the user can revert. Walkable worlds: terrain_create (from a generated heightmap image and generated materials), ground_height to measure it, then generated models sized and grounded with object_set (height, ground), scattered with scatter or lined up with place_along, make_walkable on bridges, stairs and platforms, atmosphere for the light and mood, a rigged and animated character turned into a player with make_playable, then play (walk) to playtest it. Look at the result with capture_view (around for four angles at once) after each stage. More tools (prompt_spark, select, upload_reference, skybox_set) are in the catalog: unity_tools_list or unity_tools_search, then unity_tool_execute_<lane>.",
+  "tools": [
+    {
+      "name": "unity_tools_list",
+      "title": "List Unity Tools",
+      "description": "Lists every tool of this Unity editor's Scenario server, including those not in tools/list (Prompt Spark, selecting in the editor, uploading a reference, setting the skybox). Free.\nReturns: { total, tools: [{ name, title, summary, lane (read, write or delete), listed }] }. Call a listed tool directly; for another, get its inputSchema from unity_tools_search, then run it with unity_tool_execute_<lane>.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "title": "List Unity Tools",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "unity_tools_search",
+      "title": "Search Unity Tools",
+      "description": "Finds tools of this Unity editor's Scenario server by keyword and gives their input schemas. It searches tools, not content: models_find finds models, assets_find project assets. Free.\nReturns: { query, results: [{ name, title, permission (read, write or delete), description, inputSchema, annotations, listed }] }. Run a result with the unity_tool_execute_<permission> executor, or call it directly when listed is true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Keywords for the operation to find, e.g. improve prompt or skybox."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most tools to return, 1 to 20, default 8."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "annotations": {
+        "title": "Search Unity Tools",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "unity_tool_execute_read",
+      "title": "Execute Read Tool",
+      "description": "Runs a read-only tool of the catalog by name (unity_tools_search gives names and schemas), as a direct call would. Tools of the write and delete lanes are refused, naming their executor. Call listed tools directly.\nReturns: the tool's own result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tool name, as unity_tools_list or unity_tools_search gives it."
+          },
+          "parameters": {
+            "type": "object",
+            "description": "The tool's arguments, matching its inputSchema."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "annotations": {
+        "title": "Execute Read Tool",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "unity_tool_execute_write",
+      "title": "Execute Write Tool",
+      "description": "Runs a tool of the write lane by name: it changes the project or the scene, or spends Creative Units (prompt_spark), with the same approval and money rules as a direct call. Tools of the read and delete lanes are refused, naming their executor. Call listed tools directly.\nReturns: the tool's own result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tool name, as unity_tools_list or unity_tools_search gives it."
+          },
+          "parameters": {
+            "type": "object",
+            "description": "The tool's arguments, matching its inputSchema."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "annotations": {
+        "title": "Execute Write Tool",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "unity_tool_execute_delete",
+      "title": "Execute Delete Tool",
+      "description": "Runs a destructive tool by name, as a direct call would. Confirm with the user first. Tools of the read and write lanes are refused, naming their executor.\nReturns: the tool's own result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tool name, as unity_tools_list or unity_tools_search gives it."
+          },
+          "parameters": {
+            "type": "object",
+            "description": "The tool's arguments, matching its inputSchema."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "annotations": {
+        "title": "Execute Delete Tool",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "scenario_status",
+      "title": "Scenario Status",
+      "description": "Who is signed in, which Scenario project receives generations, spending state and limits, the Unity render pipeline and scene. Call this first.\nReturns: { signed_in, ready, account, team, project, plan, spending (on or off), spent_today_cu, agent_limits, unity (version, render_pipeline, mode, active_scene), catalog_models, output_root, output_types }, and next when the user must sign in or pick a project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "title": "Scenario Status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "models_find",
+      "title": "Find Models",
+      "description": "Find Scenario models. Search the catalog by text, output type and capability, or pass recommended for Scenario's recommended models for the capability.\nReturns: { models: [{ id, name, provider, output_type, capabilities, description, featured, team_model, legacy, added }], quick_picks, hint }; with recommended, { capability or output_type, ranked: [{ rank, model_id, name, explanation }] }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words to match: name, provider, style."
+          },
+          "output_type": {
+            "type": "string",
+            "description": "image, video, model3d, motion, audio, material, skybox or all.",
+            "enum": [
+              "image",
+              "video",
+              "model3d",
+              "motion",
+              "audio",
+              "material",
+              "skybox",
+              "all"
+            ]
+          },
+          "capability": {
+            "type": "string",
+            "description": "txt2img, img2img, txt2video, img2video, video2video, txt23d, img23d, 3d23d, txt2audio, audio2audio, video2audio."
+          },
+          "recommended": {
+            "type": "boolean",
+            "description": "Scenario's recommended models for the capability or output type (free)."
+          },
+          "include_legacy": {
+            "type": "boolean",
+            "description": "Include deprecated models."
+          },
+          "sort": {
+            "type": "string",
+            "description": "relevance (default) or newest: the most recently added models first.",
+            "enum": [
+              "relevance",
+              "newest"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max results, default 15."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Find Models",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "model_schema",
+      "title": "Model Inputs",
+      "description": "The inputs a model takes: names, types, options, ranges, defaults, which inputs are files (and their kind), and the presets the plugin applies.\nReturns: { model_id, name, output_type, prompt_field, prompt_spark, presets, fields: [{ name, type, required, label, description, default, options, min, max, file_kind, max_items, changes_price }] }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Model id, e.g. model_openai-gpt-image-2-5-sunburst."
+          }
+        },
+        "required": [
+          "model_id"
+        ]
+      },
+      "annotations": {
+        "title": "Model Inputs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "estimate",
+      "title": "Estimate Price",
+      "description": "Free price check in Creative Units for a model or workflow run with these parameters. Nothing is generated. The quote is valid 10 minutes.\nReturns: { cu, model_id or workflow_id, parameters (the payload generate would send), quote_valid_seconds, approval, spending }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Model id."
+          },
+          "workflow_id": {
+            "type": "string",
+            "description": "Workflow id, instead of model_id."
+          },
+          "parameters": {
+            "type": "object",
+            "description": "Model parameters (or workflow inputs). File inputs take Scenario asset ids or Unity asset paths."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Estimate Price",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "generate",
+      "title": "Generate",
+      "description": "Paid. Generates with a Scenario model, waits up to 45 s, imports the result into Assets and places it in the scene (on target when given). A slower job answers \"still running\" with its local_id: it imports and places itself when done, and jobs with wait_seconds follows it. Above the user's limit it waits for approval in Unity. Never call it again for the same request after an unknown outcome: call jobs.\nReturns: the job: { local_id, job_id, state, model, prompt, quoted_cu, charged_cu, asset_ids, files (Unity asset paths), placed (hierarchy paths), error, progress }, and next while it is still running.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Model id."
+          },
+          "parameters": {
+            "type": "object",
+            "description": "Model parameters from model_schema. File inputs take Scenario asset ids or Unity asset paths."
+          },
+          "output_type": {
+            "type": "string",
+            "description": "How the result lands in Unity; defaults to the model's type.",
+            "enum": [
+              "image",
+              "video",
+              "model3d",
+              "motion",
+              "audio",
+              "material",
+              "skybox",
+              "all"
+            ]
+          },
+          "place": {
+            "type": "boolean",
+            "description": "Place the result in the scene (default true)."
+          },
+          "target": {
+            "type": "string",
+            "description": "Hierarchy path of an object to apply the result to (sprite, material, audio source, video player)."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Assets folder for the files (default Assets/Scenario/<Type>/<date>)."
+          },
+          "max_cu": {
+            "type": "number",
+            "description": "Refuse without sending if the price is above this."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait for the result, up to 45 s (default true). False returns at once: use it to send a batch, then follow with jobs."
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "How long to wait, at most 45 (the default)."
+          }
+        },
+        "required": [
+          "model_id"
+        ]
+      },
+      "annotations": {
+        "title": "Generate",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "workflow_run",
+      "title": "Run Workflow",
+      "description": "Paid. Runs a Scenario workflow (see workflows_find) with its inputs, waits up to 45 s and imports the outputs; a slower run is followed with jobs. Same approval and money rules as generate.\nReturns: the job, as generate returns it: local_id, state, asset_ids, files, and next while it is still running.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workflow_id": {
+            "type": "string",
+            "description": "Workflow id."
+          },
+          "inputs": {
+            "type": "object",
+            "description": "Workflow inputs by name. File inputs take Scenario asset ids or Unity asset paths."
+          },
+          "max_cu": {
+            "type": "number",
+            "description": "Refuse without sending if the price is above this."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait for the outputs, up to 45 s (default true)."
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "How long to wait, at most 45 (the default)."
+          }
+        },
+        "required": [
+          "workflow_id"
+        ]
+      },
+      "annotations": {
+        "title": "Run Workflow",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "workflows_find",
+      "title": "Find Workflows",
+      "description": "Lists Scenario workflows: the team's own, or featured public ones, with their inputs.\nReturns: { workflows: [{ id, name, description, inputs, output_kinds }] }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words to match."
+          },
+          "scope": {
+            "type": "string",
+            "description": "team or featured (default featured).",
+            "enum": [
+              "team",
+              "featured"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "title": "Find Workflows",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "motions_find",
+      "title": "Find Motions",
+      "description": "Searches Meshy's motion library (walks, runs, attacks, dances, idles...). Pass a motion's id as actionId to model_meshy-animation. Free, works offline.\nReturns: { total, motions: [{ id, name, category, group }], categories }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words to match in the motion's name or group, e.g. sword attack."
+          },
+          "category": {
+            "type": "string",
+            "description": "Walk and run, Daily actions, Fighting, Body movements or Dancing; empty searches all."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max results, default 20."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Find Motions",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "jobs",
+      "title": "Jobs",
+      "description": "Recent requests from this Unity project with state, cost, files and placed objects. Give local_id or job_id to get one, and wait_seconds to wait for it to finish (call again while it says still running).\nReturns: one job { local_id, job_id, state, model, prompt, quoted_cu, charged_cu, asset_ids, files, placed, error, progress }, with next while it runs; or { jobs: [...] }, newest first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "local_id": {
+            "type": "string",
+            "description": "Ledger id from generate."
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Scenario job id."
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "description": "Wait up to this long, at most 45, for the job to finish."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Rows to list, default 10."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Jobs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "import_asset",
+      "title": "Import Scenario Assets",
+      "description": "Imports existing Scenario assets (by id) into the Unity project, optionally placing them. Free.\nReturns: { files (Unity asset paths), selection (the scene objects selected afterwards) }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Scenario asset ids."
+          },
+          "output_type": {
+            "type": "string",
+            "description": "How it lands; defaults to the asset's kind.",
+            "enum": [
+              "image",
+              "video",
+              "model3d",
+              "motion",
+              "audio",
+              "material",
+              "skybox",
+              "all"
+            ]
+          },
+          "place": {
+            "type": "boolean",
+            "description": "Place in the scene (default false)."
+          },
+          "target": {
+            "type": "string",
+            "description": "Hierarchy path to apply it to."
+          }
+        },
+        "required": [
+          "asset_ids"
+        ]
+      },
+      "annotations": {
+        "title": "Import Scenario Assets",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "upload_reference",
+      "title": "Upload Reference",
+      "description": "Uploads a reference to Scenario and returns its asset id (free): a Unity asset path, a scene object (exported as GLB), a capture of the Scene view or main camera, or a file path.\nReturns: { asset_id }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "asset_path": {
+            "type": "string",
+            "description": "Unity asset path, e.g. Assets/Art/hero.png."
+          },
+          "object_path": {
+            "type": "string",
+            "description": "Scene object to export as GLB."
+          },
+          "capture": {
+            "type": "string",
+            "description": "scene_view or main_camera.",
+            "enum": [
+              "scene_view",
+              "main_camera"
+            ]
+          },
+          "file_path": {
+            "type": "string",
+            "description": "Absolute path of a file."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Upload Reference",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "scenario.com/listing": "catalog"
+      }
+    },
+    {
+      "name": "prompt_spark",
+      "title": "Improve Prompt",
+      "description": "Paid (a few CU). Rewrites a prompt for a given model with Scenario's Prompt Spark. Returns the improved prompt; nothing is generated.\nReturns: { prompt (the improved prompt), cu (its price) }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Model the prompt is for."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The prompt to improve."
+          }
+        },
+        "required": [
+          "model_id",
+          "prompt"
+        ]
+      },
+      "annotations": {
+        "title": "Improve Prompt",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "scenario.com/listing": "catalog"
+      }
+    },
+    {
+      "name": "scene_info",
+      "title": "Scene Info",
+      "description": "Open scenes, the hierarchy (paths and components), the selection, render pipeline and 2D or 3D mode.\nReturns: { scenes: [{ name, path, loaded, dirty, active }], objects: [{ path, components, active, children }], selection, render_pipeline, mode, scene_view_pivot, truncated }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "depth": {
+            "type": "integer",
+            "description": "Hierarchy depth, default 3."
+          },
+          "max_objects": {
+            "type": "integer",
+            "description": "Default 150."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Scene Info",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "object_get",
+      "title": "Get Object",
+      "description": "One scene object: transform, components, and with properties=true their editable serialized properties.\nReturns: { path, active, tag, layer, position, rotation, scale, children, components: [{ type, enabled, properties }] }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hierarchy path."
+          },
+          "properties": {
+            "type": "boolean",
+            "description": "Include component properties."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "annotations": {
+        "title": "Get Object",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "object_create",
+      "title": "Create Object",
+      "description": "Creates an empty object, a primitive or a prefab instance in the active scene.\nReturns: { path }, with position and size when height or ground is given, and note when there is no ground below.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Object name."
+          },
+          "primitive": {
+            "type": "string",
+            "description": "cube, sphere, capsule, cylinder, plane or quad. Omit for an empty object.",
+            "enum": [
+              "cube",
+              "sphere",
+              "capsule",
+              "cylinder",
+              "plane",
+              "quad"
+            ]
+          },
+          "prefab": {
+            "type": "string",
+            "description": "Asset path of a prefab or model to instantiate."
+          },
+          "parent": {
+            "type": "string",
+            "description": "Parent hierarchy path."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "World position [x, y, z]."
+          },
+          "rotation": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Euler angles in degrees."
+          },
+          "scale": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Local scale."
+          },
+          "height": {
+            "type": "number",
+            "description": "Scale uniformly to this height in meters (after scale)."
+          },
+          "ground": {
+            "type": "boolean",
+            "description": "Sit it on the ground below (terrain or any collider)."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Create Object",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "object_set",
+      "title": "Change Object",
+      "description": "Changes an object's name, active state, parent, transform, tag or layer, and can give it collision.\nReturns: { path }, with position and size when height or ground is given, colliders_added when collider is given, and notes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hierarchy path."
+          },
+          "name": {
+            "type": "string",
+            "description": "New name."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Active state."
+          },
+          "parent": {
+            "type": "string",
+            "description": "New parent path, or empty for the scene root."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Position."
+          },
+          "rotation": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Euler angles."
+          },
+          "scale": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Local scale."
+          },
+          "local": {
+            "type": "boolean",
+            "description": "Position and rotation in parent space (default false)."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Tag."
+          },
+          "layer": {
+            "type": "string",
+            "description": "Layer name."
+          },
+          "height": {
+            "type": "number",
+            "description": "Scale uniformly to this height in meters (after scale)."
+          },
+          "ground": {
+            "type": "boolean",
+            "description": "Sit it on the ground below, after the other changes."
+          },
+          "collider": {
+            "type": "string",
+            "description": "Collision so a player can walk on and into it: mesh (follows the shape) or box. Added only when no part has a collider yet.",
+            "enum": [
+              "mesh",
+              "box"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "annotations": {
+        "title": "Change Object",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "component_add",
+      "title": "Add Component",
+      "description": "Adds a component by type name (Light, Rigidbody, AudioSource, BoxCollider, or any script).\nReturns: { path, type }, with note when it was already there.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hierarchy path."
+          },
+          "type": {
+            "type": "string",
+            "description": "Component type name."
+          }
+        },
+        "required": [
+          "path",
+          "type"
+        ]
+      },
+      "annotations": {
+        "title": "Add Component",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "component_set",
+      "title": "Set Component Property",
+      "description": "Sets a component property: a serialized property path (m_Intensity, m_Color) or a public C# property (intensity, color). Values: numbers, booleans, strings, enums by name, [x,y,z] vectors, colors as [r,g,b,a] or #RRGGBB, asset paths or hierarchy paths for references.\nReturns: { path, property, value } as set.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hierarchy path."
+          },
+          "type": {
+            "type": "string",
+            "description": "Component type name."
+          },
+          "property": {
+            "type": "string",
+            "description": "Property name or serialized path."
+          },
+          "value": {
+            "description": "New value."
+          }
+        },
+        "required": [
+          "path",
+          "type",
+          "property",
+          "value"
+        ]
+      },
+      "annotations": {
+        "title": "Set Component Property",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "object_delete",
+      "title": "Delete Object",
+      "description": "Deletes a scene object (undoable).\nReturns: { deleted: the object's hierarchy path }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hierarchy path."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "annotations": {
+        "title": "Delete Object",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "select",
+      "title": "Select",
+      "description": "Selects objects or assets in the editor and frames them in the Scene view.\nReturns: { selected: how many objects and assets were found and selected }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hierarchy paths or asset paths."
+          }
+        },
+        "required": [
+          "paths"
+        ]
+      },
+      "annotations": {
+        "title": "Select",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "scenario.com/listing": "catalog"
+      }
+    },
+    {
+      "name": "material_assign",
+      "title": "Assign Material",
+      "description": "Sets a material asset on an object's renderer.\nReturns: { renderers: how many renderers got the material }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hierarchy path."
+          },
+          "material": {
+            "type": "string",
+            "description": "Material asset path."
+          },
+          "index": {
+            "type": "integer",
+            "description": "Material slot, default 0."
+          },
+          "children": {
+            "type": "boolean",
+            "description": "Also on child renderers."
+          }
+        },
+        "required": [
+          "path",
+          "material"
+        ]
+      },
+      "annotations": {
+        "title": "Assign Material",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "skybox_set",
+      "title": "Set Skybox",
+      "description": "Sets the scene skybox from a panorama texture or a skybox material asset.\nReturns: { material: the skybox material's asset path, note }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "texture": {
+            "type": "string",
+            "description": "Panorama texture asset path."
+          },
+          "material": {
+            "type": "string",
+            "description": "Skybox material asset path."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Set Skybox",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "scenario.com/listing": "catalog"
+      }
+    },
+    {
+      "name": "assets_find",
+      "title": "Find Assets",
+      "description": "Finds project assets by name, type (Texture2D, Material, Prefab, AudioClip, VideoClip, Model, Scene), folder or label (Scenario marks every generated asset).\nReturns: { assets: [{ path, type }], total }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Name words."
+          },
+          "type": {
+            "type": "string",
+            "description": "Asset type."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Folder, e.g. Assets/Scenario."
+          },
+          "label": {
+            "type": "string",
+            "description": "Asset label, e.g. Scenario."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Default 50."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Find Assets",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "scene_save",
+      "title": "Save Scenes",
+      "description": "Saves the open scenes. An untitled scene needs a path (Assets/Scenes/Name.unity).\nReturns: { saved: the active scene's path }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path for an untitled active scene."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Save Scenes",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "console_logs",
+      "title": "Console Logs",
+      "description": "Recent Unity console messages since the bridge started.\nReturns: { messages: [{ type, message, where }] }, oldest first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Default 30."
+          },
+          "level": {
+            "type": "string",
+            "description": "all, warning or error.",
+            "enum": [
+              "all",
+              "warning",
+              "error"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "title": "Console Logs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "capture_view",
+      "title": "Capture View",
+      "description": "Renders the Scene view, the main camera or a given camera and returns the image, so you can see the result. around gives four three-quarter views of an object or point in one 2 x 2 image (south-west, south-east, north-west, north-east); from and at give one view from any point. Optionally uploads it to Scenario as a reference.\nReturns: the PNG image, then { file, views or from, note, asset_id when uploaded }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "scene_view, main_camera, or a camera's hierarchy path (default main_camera, then scene_view, then an overview of the open scenes)."
+          },
+          "around": {
+            "description": "Object path or [x, y, z]: four views around it in one image."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Eye position [x, y, z] for a single view; a point under the terrain is raised to 1.7 m above it."
+          },
+          "at": {
+            "description": "What the view from looks at: object path or [x, y, z]."
+          },
+          "distance": {
+            "type": "number",
+            "description": "around: camera distance in meters, default to frame it."
+          },
+          "elevation": {
+            "type": "number",
+            "description": "around: degrees above the horizon, default 25."
+          },
+          "max_size": {
+            "type": "integer",
+            "description": "Longest side in pixels, default 768 (1024 for around)."
+          },
+          "upload": {
+            "type": "boolean",
+            "description": "Also upload to Scenario and return the asset id."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Capture View",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "terrain_create",
+      "title": "Create Terrain",
+      "description": "Creates walkable ground: a Unity Terrain with a collider, shaped by a heightmap image (generate one first: a top-down grayscale heightmap, white is high) or by gentle noise, with flat areas for buildings and ground materials (generated PBR materials or textures) painted by height and slope. The first layer covers everything else.\nReturns: { path, data (the TerrainData asset), corner, size, ground_height [min, max], layers, next, notes }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Object name, default Terrain."
+          },
+          "heightmap": {
+            "type": "string",
+            "description": "Image asset path (Assets/...). Omit for rolling noise."
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "[width, max height, length] in meters, default [200, 30, 200]."
+          },
+          "center": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "World position of the terrain's center at its lowest level, default [0, 0, 0]."
+          },
+          "resolution": {
+            "type": "integer",
+            "description": "Heightmap resolution: 129, 257, 513 (default) or 1025."
+          },
+          "smoothing": {
+            "type": "integer",
+            "description": "Blur passes against stair steps from 8-bit images, default 2."
+          },
+          "edge_falloff": {
+            "type": "number",
+            "description": "0 to 0.5: share of the width over which the edges drop to the bottom (an island or plateau). Default 0."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Noise seed when there is no heightmap."
+          },
+          "flat_areas": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Areas leveled for buildings or paths: {center: [x, z], radius, height (world y, optional: default the ground there)}."
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Ground materials: {material or texture (asset path), normal (optional), tile (meters, default 8), min_height, max_height (0 to 1 of the terrain's height), min_slope, max_slope (degrees)}. The first is the base."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Create Terrain",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "scatter",
+      "title": "Scatter Models",
+      "description": "Places many copies of a model on the ground in one call: random positions in an area, random turn, a size range in meters, slopes and keep-clear zones avoided, colliders added. For trees, rocks, grass clumps, lanterns. Copies go under one group object.\nReturns: { group, placed, rejected_spots, note }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Prefab or model asset path, or a scene object to copy."
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many, default 10."
+          },
+          "center": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[x, z] center of the area, default [0, 0]."
+          },
+          "area": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[width, length] in meters, default [50, 50]."
+          },
+          "on": {
+            "type": "string",
+            "description": "Ground object path (a terrain): only its surface counts. Default: any collider."
+          },
+          "height": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[min, max] height of each copy in meters. Omit to keep the source's size."
+          },
+          "scale": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[min, max] scale factor when height is not given."
+          },
+          "random_yaw": {
+            "type": "boolean",
+            "description": "Random turn, default true."
+          },
+          "tilt": {
+            "type": "number",
+            "description": "Most degrees a copy leans with the ground, default 0."
+          },
+          "max_slope": {
+            "type": "number",
+            "description": "Skip ground steeper than this, degrees, default 35."
+          },
+          "min_slope": {
+            "type": "number",
+            "description": "Skip ground flatter than this, degrees, default 0. With tilt, dresses cliff faces with rocks."
+          },
+          "min_distance": {
+            "type": "number",
+            "description": "Meters between copies, default from their size."
+          },
+          "keep_clear": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Zones to leave empty: {center: [x, z], radius}."
+          },
+          "collider": {
+            "type": "string",
+            "description": "mesh (default), box or none.",
+            "enum": [
+              "mesh",
+              "box",
+              "none"
+            ]
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Same seed, same layout."
+          },
+          "name": {
+            "type": "string",
+            "description": "Group object name."
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "annotations": {
+        "title": "Scatter Models",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ground_height",
+      "title": "Measure Ground",
+      "description": "Measures the ground and changes nothing: height, slope and surface at points [x, z], or a profile along a line (from, to) with its steepest slope and biggest step. Use it before placing things: a ravine's depth and both rims for a bridge, heights for flat_areas, whether a path is walkable (slopes under 50 degrees, steps under the player's step height).\nReturns: { points: [{ at, height, slope, surface }] }, and for a line { line: { from, to, length, step, heights, lowest, highest, steepest_slope, biggest_step, no_ground } }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "description": "Points [x, z], up to 200."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Line start [x, z]."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Line end [x, z]."
+          },
+          "step": {
+            "type": "number",
+            "description": "Meters between line samples, default 1."
+          },
+          "on": {
+            "type": "string",
+            "description": "Only this object's surface (a terrain). Default: the highest collider."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Measure Ground",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "make_walkable",
+      "title": "Make Walkable",
+      "description": "Makes a generated bridge, ramp, stairs or platform walkable in one call: invisible colliders follow its deck with holes bridged and bumps smoothed, side rails keep the player on it, short ramps join each end to the ground beyond, and its own mesh colliders are turned off. Run it again after moving the object.\nReturns: { walkway, length, width, start and end (where the deck starts and ends and how it meets the ground: { deck, ground_beyond, joined: ramp, level or no }), holes_bridged, bumps_smoothed, own_colliders_off, next, notes }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Hierarchy path of the bridge or platform."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Walking line start [x, z]. Default: one end of the object's long side."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Walking line end [x, z]."
+          },
+          "width": {
+            "type": "number",
+            "description": "Walking width in meters. Default: measured on the deck."
+          },
+          "rails": {
+            "type": "boolean",
+            "description": "Invisible side rails, default true."
+          },
+          "rail_height": {
+            "type": "number",
+            "description": "Meters, default 1.1."
+          },
+          "ramps": {
+            "type": "boolean",
+            "description": "Ramps to the ground within 1.5 m of each end, default true."
+          },
+          "keep_colliders": {
+            "type": "boolean",
+            "description": "Keep the object's own colliders on, default false."
+          }
+        },
+        "required": [
+          "target"
+        ]
+      },
+      "annotations": {
+        "title": "Make Walkable",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "place_along",
+      "title": "Place Along a Path",
+      "description": "Places copies of a model at even spacing along a path, beside it or on it: lanterns or fence posts lining a trail, torches on a bridge, stepping stones. Copies sit on the ground (or a deck), face the path and get colliders; light adds a point light to each. Copies go under one group object.\nReturns: { group, placed, path_length, positions, rejected_spots }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Prefab or model asset path, or a scene object to copy."
+          },
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "description": "Path points [x, z] in walking order, at least two."
+          },
+          "spacing": {
+            "type": "number",
+            "description": "Meters between copies along the path, default 6."
+          },
+          "offset": {
+            "type": "number",
+            "description": "Meters to the side of the path, default 2; 0 puts copies on it."
+          },
+          "side": {
+            "type": "string",
+            "description": "right, left, both or alternate (default), seen walking along the path.",
+            "enum": [
+              "right",
+              "left",
+              "both",
+              "alternate"
+            ]
+          },
+          "start": {
+            "type": "number",
+            "description": "Meters along the path before the first copy, default 0."
+          },
+          "height": {
+            "type": "number",
+            "description": "Height of each copy in meters. Omit to keep the source's size."
+          },
+          "face": {
+            "type": "string",
+            "description": "path (default: front turned to the path), along (front in the walking direction), random or keep.",
+            "enum": [
+              "path",
+              "along",
+              "random",
+              "keep"
+            ]
+          },
+          "on": {
+            "type": "string",
+            "description": "Ground object path: only its surface counts. Default: any collider."
+          },
+          "collider": {
+            "type": "string",
+            "description": "mesh (default), box or none.",
+            "enum": [
+              "mesh",
+              "box",
+              "none"
+            ]
+          },
+          "max_slope": {
+            "type": "number",
+            "description": "Skip ground steeper than this, degrees, default 40."
+          },
+          "jitter": {
+            "type": "number",
+            "description": "Most meters each copy moves off its spot at random, default 0."
+          },
+          "light": {
+            "type": "object",
+            "description": "A point light on each copy: {color (#RRGGBB or [r, g, b]), intensity (default 2), range (meters, default 8), at (share of the copy's height, default 0.75)}. {} for a warm default."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Same seed, same layout."
+          },
+          "name": {
+            "type": "string",
+            "description": "Group object name."
+          }
+        },
+        "required": [
+          "source",
+          "path"
+        ]
+      },
+      "annotations": {
+        "title": "Place Along a Path",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "atmosphere",
+      "title": "Set Atmosphere",
+      "description": "Sets the light and mood in one call. A preset (golden_hour, midday, overcast, misty_morning, sunset, night) sets the sun's angle, color and strength, fog and ambient light, and in URP a post-processing volume (tone mapping, exposure, contrast, saturation, warmth, bloom, vignette) that the scene's cameras render. Any value can be set alone or on top of a preset. Check it with capture_view.\nReturns: { sun, sun_elevation, sun_azimuth, fog, ambient, volume, profile, notes, next }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "preset": {
+            "type": "string",
+            "description": "Starting look.",
+            "enum": [
+              "golden_hour",
+              "midday",
+              "overcast",
+              "misty_morning",
+              "sunset",
+              "night"
+            ]
+          },
+          "sun_elevation": {
+            "type": "number",
+            "description": "Degrees above the horizon."
+          },
+          "sun_azimuth": {
+            "type": "number",
+            "description": "Compass degrees the sunlight travels toward (0 is north, +z)."
+          },
+          "sun_color": {
+            "description": "#RRGGBB or [r, g, b]."
+          },
+          "sun_intensity": {
+            "type": "number",
+            "description": "Sun strength, about 0.2 (moonlight) to 2 (hard sun)."
+          },
+          "fog": {
+            "type": "boolean",
+            "description": "Fog on or off."
+          },
+          "fog_density": {
+            "type": "number",
+            "description": "0.001 (clear air) to 0.03 (thick mist)."
+          },
+          "fog_color": {
+            "description": "#RRGGBB or [r, g, b]."
+          },
+          "ambient_color": {
+            "description": "Flat ambient light, #RRGGBB or [r, g, b]. Default: from the skybox."
+          },
+          "exposure": {
+            "type": "number",
+            "description": "Post exposure in stops, -2 to 2."
+          },
+          "contrast": {
+            "type": "number",
+            "description": "-100 to 100."
+          },
+          "saturation": {
+            "type": "number",
+            "description": "-100 to 100."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "-100 (cold) to 100 (warm)."
+          },
+          "bloom": {
+            "type": "number",
+            "description": "Glow around bright lights, 0 to 2."
+          },
+          "vignette": {
+            "type": "number",
+            "description": "Darker corners, 0 to 1."
+          },
+          "post": {
+            "type": "boolean",
+            "description": "Post-processing volume in URP, default true."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Set Atmosphere",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "make_playable",
+      "title": "Make Playable",
+      "description": "Turns a rigged, animated character in the scene into a third-person player: WASD or gamepad to walk, Shift to run, Space to jump, a follow camera. Builds an Animator Controller from its motions (idle, walk, run, jump), sizes the character, and matches speeds to the clips so feet do not slide. Motions: Unity asset paths of animation results (the Animate step or model_meshy-animation with a motions_find id), or state names in its controller; found by name when omitted.\nReturns: { player, position, height, walk_speed, run_speed, controller, motions, controls, camera, notes }.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "character": {
+            "type": "string",
+            "description": "Hierarchy path of the rigged character."
+          },
+          "idle": {
+            "type": "string",
+            "description": "Idle motion."
+          },
+          "walk": {
+            "type": "string",
+            "description": "Walk motion (required unless it can be found by name)."
+          },
+          "run": {
+            "type": "string",
+            "description": "Run motion."
+          },
+          "jump": {
+            "type": "string",
+            "description": "Jump motion."
+          },
+          "height": {
+            "type": "number",
+            "description": "Character height in meters. Default: kept when 1.2 to 2.6 m, else 1.8 m."
+          },
+          "walk_speed": {
+            "type": "number",
+            "description": "Meters per second; default from the walk clip."
+          },
+          "run_speed": {
+            "type": "number",
+            "description": "Meters per second; default from the run clip."
+          },
+          "turn": {
+            "type": "number",
+            "description": "Degrees to turn the model if it faces away from its direction of travel (180 for a model facing -Z)."
+          },
+          "run_by_default": {
+            "type": "boolean",
+            "description": "Run unless Shift is held."
+          },
+          "camera": {
+            "type": "boolean",
+            "description": "Set up the follow camera on the main camera, default true."
+          },
+          "footstep": {
+            "type": "string",
+            "description": "Audio asset path played at each step: ideally one short footstep; a longer recording is sliced."
+          }
+        },
+        "required": [
+          "character"
+        ]
+      },
+      "annotations": {
+        "title": "Make Playable",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "play",
+      "title": "Play Mode",
+      "description": "Play mode: start, stop, status, walk (playtest: the player walks or runs through waypoints and the result says which were reached, falls, jumps, time) and record (PNG frames of the main camera at a fixed frame rate). Walk and record start Play mode when needed and keep running in Unity: a call answers within 45 s, and if the walk or recording is not over, status with wait_seconds returns its result. Edits made in Play mode are lost when it stops.\nReturns: { playing, players: [{ path, position, grounded, falls }] }; a finished walk { reached, falls, jumps, seconds, longest_stuck, start, end, summary, frames, folder }, a recording { frames, folder, encode }; one still running adds running and next.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "start, stop, status, walk or record.",
+            "enum": [
+              "start",
+              "stop",
+              "status",
+              "walk",
+              "record"
+            ]
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "description": "Status: wait up to this long, at most 45, for a running walk or recording to end."
+          },
+          "player": {
+            "type": "string",
+            "description": "Player path, default the first ScenarioPlayer."
+          },
+          "waypoints": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "For walk: {position: [x, y, z] or at: object path, run (bool), jump (bool: jump on reaching it), wait (seconds)}."
+          },
+          "timeout": {
+            "type": "number",
+            "description": "Walk: seconds of game time before giving up, default 90."
+          },
+          "record": {
+            "type": "boolean",
+            "description": "Walk: also record frames."
+          },
+          "seconds": {
+            "type": "number",
+            "description": "Record: length in seconds of game time."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Frames folder, default Recordings/<time> in the project."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Default 1920."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Default 1080."
+          },
+          "fps": {
+            "type": "integer",
+            "description": "Frames per second of game time, default 30."
+          },
+          "camera": {
+            "type": "string",
+            "description": "Camera path, default the main camera."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "annotations": {
+        "title": "Play Mode",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

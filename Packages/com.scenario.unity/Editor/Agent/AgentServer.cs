@@ -249,11 +249,13 @@ namespace Scenario.Editor.Agent
                     return;
                 }
                 var session = request.Headers["Mcp-Session-Id"] ?? "";
+                // As on scenario-mcp, /mcp?toolsets=full lists the catalog-only tools too.
+                var every = request.QueryString["toolsets"] == "full";
                 var messages = parsed is JArray batch ? batch.OfType<JObject>().ToList() : parsed is JObject single ? new List<JObject> { single } : new List<JObject>();
                 var replies = new JArray();
                 foreach (var message in messages)
                 {
-                    var reply = await MainThread.RunAsync(() => Dispatch(message, session));
+                    var reply = await MainThread.RunAsync(() => Dispatch(message, session, every));
                     if (reply.response != null) replies.Add(reply.response);
                     if (reply.session.Length > 0) response.AddHeader("Mcp-Session-Id", reply.session);
                 }
@@ -333,8 +335,8 @@ namespace Scenario.Editor.Agent
 
         // --- JSON-RPC (main thread) ------------------------------------------------------------
 
-        /// <summary>Handles one JSON-RPC message. Public for tests.</summary>
-        public static async Task<(JObject response, string session)> Dispatch(JObject message, string session)
+        /// <summary>Handles one JSON-RPC message; every lists the catalog-only tools too. Public for tests.</summary>
+        public static async Task<(JObject response, string session)> Dispatch(JObject message, string session, bool every = false)
         {
             var id = message["id"];
             var method = Json.Str(message, "method");
@@ -362,7 +364,7 @@ namespace Scenario.Editor.Agent
                 case "ping":
                     return (RpcResult(id, new JObject()), "");
                 case "tools/list":
-                    return (RpcResult(id, new JObject { ["tools"] = AgentTools.List() }), "");
+                    return (RpcResult(id, new JObject { ["tools"] = AgentTools.List(every) }), "");
                 case "tools/call":
                 {
                     var name = Json.Str(parameters, "name");
