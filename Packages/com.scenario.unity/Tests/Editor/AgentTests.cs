@@ -607,6 +607,15 @@ namespace Scenario.Editor.Tests
             var replies = JArray.Parse(batch.Result.Body);
             Assert.AreEqual(2, replies.Count);
             CollectionAssert.AreEquivalent(new[] { 7, 8 }, replies.Select(r => (int)r["id"]));
+            var listed = (JArray)replies.First(r => (int)r["id"] == 8)["result"]["tools"];
+            Assert.IsFalse(listed.Any(CatalogOnly));
+
+            var full = Http(HttpMethod.Post, url + "?toolsets=full", Rpc("tools/list", null, 9).ToString());
+            yield return Await(full);
+            Assert.AreEqual(200, full.Result.Status, full.Result.Body);
+            var every = (JArray)JObject.Parse(full.Result.Body)["result"]["tools"];
+            Assert.AreEqual(EveryTool().Count, every.Count, "?toolsets=full lists the catalog-only tools too");
+            Assert.IsTrue(every.Any(CatalogOnly));
 
             var close = Http(HttpMethod.Delete, url, null);
             yield return Await(close);
