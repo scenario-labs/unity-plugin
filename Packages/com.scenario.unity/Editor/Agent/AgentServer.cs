@@ -382,7 +382,9 @@ namespace Scenario.Editor.Agent
                         Interlocked.Decrement(ref _busy);
                     }
                     var isError = Json.Truthy(result["isError"]);
-                    Log(client, name, isError ? FirstText(result) : Summarize(arguments), isError);
+                    // A catalog executor's call is logged as the tool it ran.
+                    var (tool, toolArguments) = AgentTools.Target(name, arguments);
+                    Log(client, tool, isError ? FirstText(result) : Summarize(toolArguments), isError);
                     return (RpcResult(id, result), "");
                 }
                 default:

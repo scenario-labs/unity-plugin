@@ -114,6 +114,13 @@ namespace Scenario.Editor.Agent
 
         public static IEnumerable<string> Names => Tools.Select(t => t.Name);
 
+        /// <summary>The tool a call runs and its arguments: an executor's target, else the call itself.</summary>
+        public static (string name, JObject arguments) Target(string name, JObject arguments)
+        {
+            var inner = name.StartsWith(ExecutePrefix, StringComparison.Ordinal) ? Json.Str(arguments, "name") : "";
+            return inner.Length > 0 ? (inner, arguments["parameters"] as JObject ?? new JObject()) : (name, arguments);
+        }
+
         public static async Task<JObject> Call(string name, JObject arguments, Context context)
         {
             var tool = Tools.FirstOrDefault(t => t.Name == name);
@@ -295,7 +302,7 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "estimate", Title = "Estimate Price", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Name = "estimate", Title = "Estimate Price", ReadOnly = true, OpenWorld = true,
                     Description = "Free price check in Creative Units for a model or workflow run with these parameters. Nothing is generated. The quote is valid 10 minutes.\n" +
                                   "Returns: { cu, model_id or workflow_id, parameters (the payload generate would send), quote_valid_seconds, approval, spending }.",
                     Schema = Schema(None,
@@ -506,7 +513,7 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "capture_view", Title = "Capture View", ReadOnly = true, Idempotent = true, OpenWorld = true,
+                    Name = "capture_view", Title = "Capture View", ReadOnly = true, OpenWorld = true,
                     Description = "Renders the Scene view, the main camera or a given camera and returns the image, so you can see the result. " +
                                   "around gives four three-quarter views of an object or point in one 2 x 2 image (south-west, south-east, north-west, north-east); from and at give one view from any point. Optionally uploads it to Scenario as a reference.\n" +
                                   "Returns: the PNG image, then { file, views or from, note, asset_id when uploaded }.",
@@ -563,7 +570,7 @@ namespace Scenario.Editor.Agent
                 },
                 new Tool
                 {
-                    Name = "make_walkable", Title = "Make Walkable", EditsScene = true, Idempotent = true,
+                    Name = "make_walkable", Title = "Make Walkable", EditsScene = true,
                     Description = "Makes a generated bridge, ramp, stairs or platform walkable in one call: invisible colliders follow its deck with holes bridged and bumps smoothed, side rails keep the player on it, " +
                                   "short ramps join each end to the ground beyond, and its own mesh colliders are turned off. Run it again after moving the object.\n" +
                                   "Returns: { walkway, length, width, start and end (where the deck starts and ends and how it meets the ground: { deck, ground_beyond, joined: ramp, level or no }), holes_bridged, bumps_smoothed, own_colliders_off, next, notes }.",

@@ -194,6 +194,7 @@ namespace Scenario.Editor.Tests
             var run = CallTool("unity_tool_execute_read", new JObject { ["name"] = "motions_find", ["parameters"] = new JObject { ["query"] = "casual walk", ["limit"] = 1 } });
             Assert.IsNull(run["isError"], TextOf(run));
             Assert.AreEqual(1, ((JArray)JObject.Parse(TextOf(run))["motions"]).Count);
+            Assert.AreEqual("motions_find", AgentServer.Activity.Last().Tool, "the activity log names the tool the executor ran");
 
             var wrong = CallTool("unity_tool_execute_read", new JObject { ["name"] = "select", ["parameters"] = new JObject { ["paths"] = new JArray() } });
             Assert.AreEqual(true, (bool)wrong["isError"]);
@@ -207,8 +208,16 @@ namespace Scenario.Editor.Tests
             var refused = CallTool("unity_tool_execute_write", new JObject { ["name"] = "skybox_set", ["parameters"] = new JObject { ["material"] = "Assets/None.mat" } });
             StringAssert.Contains("turned off", TextOf(refused), "the executor keeps the rules of a direct call");
 
-            var direct = CallTool("select", new JObject { ["paths"] = new JArray() });
-            Assert.IsNull(direct["isError"], "a catalog-only tool stays callable by its name");
+            var selection = Selection.objects;
+            try
+            {
+                var direct = CallTool("select", new JObject { ["paths"] = new JArray() });
+                Assert.IsNull(direct["isError"], "a catalog-only tool stays callable by its name");
+            }
+            finally
+            {
+                Selection.objects = selection;
+            }
         }
 
         /// <summary>The committed copy of the server's tools, which CI checks with components' mcp-check.</summary>
