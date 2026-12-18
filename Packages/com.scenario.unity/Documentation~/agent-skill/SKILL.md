@@ -12,6 +12,8 @@ The Unity Editor serves this MCP server while the user has **Agents can use Scen
 1. `scenario_status`: account, the Scenario project that is billed, whether spending is on, your per-call limit and the session budget left, render pipeline, 2D or 3D, the active scene. If it says signed out, ask the user to sign in from the Scenario window; nothing else works until then.
 2. `scene_info`: hierarchy paths, components, selection. Use those paths as `target` and `path` everywhere.
 
+Four tools are not in the tool list: `prompt_spark`, `select`, `upload_reference` and `skybox_set`. `unity_tools_search` gives a tool's input schema, and `unity_tool_execute_write` runs it with `name` and `parameters`. `unity_tools_list` lists every tool with its lane (read, write or delete).
+
 ## Money
 
 Costs are in Creative Units (CU).

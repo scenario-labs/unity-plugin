@@ -272,12 +272,14 @@ namespace Scenario.Editor.Agent
                         {
                             var name = (string)part["name"] ?? "";
                             var input = part["input"] as JObject;
-                            _tools[(string)part["id"] ?? ""] = ShortName(name);
+                            // A catalog executor's call shows as the tool it runs.
+                            var (tool, arguments) = AgentTools.Target(ShortName(name), input ?? new JObject());
+                            _tools[(string)part["id"] ?? ""] = tool;
                             ToolCalls++;
                             if (name == "ToolSearch")
                                 events.Add(new AskEvent(AskEventKind.Tool, "find tools", Line(((string)input?["query"] ?? "").Replace(ClaudeCode.ToolPrefix, ""), 80)));
                             else
-                                events.Add(new AskEvent(AskEventKind.Tool, ShortName(name), KeyArgument(input)));
+                                events.Add(new AskEvent(AskEventKind.Tool, tool, KeyArgument(arguments)));
                         }
                     }
                     break;
