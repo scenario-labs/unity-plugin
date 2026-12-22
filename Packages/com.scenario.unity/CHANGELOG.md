@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/scenario-labs/unity-plugin/compare/unity-plugin-v0.3.0...unity-plugin-v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **agent:** meet the shared MCP standard and check it in CI ([#233](https://github.com/scenario-labs/unity-plugin/issues/233)) ([822c918](https://github.com/scenario-labs/unity-plugin/commit/822c9189f3b31c132760bc0ad331dd97203720f1))
+
+
+### Miscellaneous Chores
+
+* **repo:** add the CodeRabbit configuration ([#226](https://github.com/scenario-labs/unity-plugin/issues/226)) ([12a4f8b](https://github.com/scenario-labs/unity-plugin/commit/12a4f8b37d0fc147d91c320066d288dcd1c7a828))
+
 ## [0.3.0](https://github.com/scenario-labs/unity-plugin/compare/unity-plugin-v0.2.0...unity-plugin-v0.3.0) (2026-11-20)
 
 
