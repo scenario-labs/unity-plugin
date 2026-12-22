@@ -127,6 +127,18 @@ namespace Scenario.Editor.Tests
         }
 
         [Test]
+        public void Parser_ShowsTheToolACatalogExecutorRuns()
+        {
+            var parser = new StreamJsonParser();
+            var call = parser.Feed("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"" + ClaudeCode.ToolPrefix +
+                "unity_tool_execute_write\",\"input\":{\"name\":\"skybox_set\",\"parameters\":{\"texture\":\"Assets/Sky.png\"}}}]}}").Single();
+            Assert.AreEqual("skybox_set", call.Text);
+            Assert.AreEqual("Assets/Sky.png", call.Detail);
+            var failed = parser.Feed("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true,\"content\":\"No texture.\"}]}}").Single();
+            Assert.AreEqual("skybox_set failed", failed.Text);
+        }
+
+        [Test]
         public void Parser_ExplainsErrors_InOneLine()
         {
             var unreachable = new StreamJsonParser().Feed(

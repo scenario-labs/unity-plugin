@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Repository hygiene that needs no Unity: house style and valid package metadata.
+  # Repository hygiene that needs no Unity: house style, valid package metadata and the MCP standard.
   hygiene:
     name: hygiene
     runs-on: ubuntu-24.04
@@ -55,6 +55,11 @@ jobs:
       # no npm install.
       - name: Tools tests
         run: node --test "tests/tools/*.test.js"
+      # The agent bridge's tools against the shared MCP standard (components' policy/mcp.md).
+      # The EditMode test AgentTests.ToolsSnapshot_MatchesTheServer keeps the snapshot current.
+      - uses: scenario-labs/components/mcp-check@1a72a6491a76504dedb1f8891a6efb501781aa0b # v0.3.0
+        with:
+          snapshot: tests/mcp/tools.json
 
   # EditMode tests in Unity through GameCI. They need a Unity license: set the
   # repository secrets UNITY_LICENSE (the .ulf contents), UNITY_EMAIL and
