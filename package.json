@@ -2,7 +2,7 @@
   "private": true,
   "packageManager": "pnpm@10.29.1",
   "devDependencies": {
-    "@commitlint/cli": "^21.2.3",
-    "@commitlint/config-conventional": "^21.2.3"
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0"
   }
 }
