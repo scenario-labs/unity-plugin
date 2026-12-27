@@ -38,37 +38,37 @@ jobs:
           mkdir -p "$RUNNER_TEMP/links"
           git ls-files '*.md' | grep -v -E '^\.claude/' > "$RUNNER_TEMP/links/inputs.txt"
           cat "$RUNNER_TEMP/links/inputs.txt"
-      # www.scenario.com answers automated clients with a firewall challenge
-      # (429). With the LANDING_FIREWALL_CHALLENGE secret, lychee sends it as
-      # the x-sc-bypass header to that host only, from a config written in the
-      # runner's temporary folder. lychee picks a host's headers by hostname,
-      # whatever the scheme, so plain http:// links to that host are excluded,
-      # with or without user information before the host: the header would go
-      # out unencrypted before any redirect to https. Without the secret (pull
-      # requests from forks and from Dependabot get no secrets), that host is
-      # skipped. As in photoshop-plugin and after-effects-plugin.
-      - name: Let the link check through the site's firewall
-        env:
-          BYPASS: ${{ secrets.LANDING_FIREWALL_CHALLENGE }}
-        run: |
-          config="$RUNNER_TEMP/links/lychee.toml"
-          if [ -n "$BYPASS" ]; then
-            ( umask 077
-              printf 'exclude = ["^http://([^/@]*@)?www\\\\.scenario\\\\.com([:/?#]|$)"]\n[hosts."www.scenario.com"]\nheaders = { "x-sc-bypass" = %s }\n' \
-                "$(jq -rn 'env.BYPASS | @json')" > "$config" )
-          else
-            echo "::notice::No LANDING_FIREWALL_CHALLENGE secret: links to www.scenario.com are not checked."
-            printf 'exclude = ["^https?://([^/@]*@)?www\\\\.scenario\\\\.com([:/?#]|$)"]\n' > "$config"
-          fi
       - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           lycheeVersion: v0.24.2
           args: >-
             --verbose --no-progress --exclude-loopback --include-fragments
-            --config ${{ runner.temp }}/links/lychee.toml
+            --exclude '^https?://([^/@]*@)?www\.scenario\.com([:/?#]|$)'
             --files-from ${{ runner.temp }}/links/inputs.txt
           output: ${{ runner.temp }}/links/report.md
           fail: true
+      # www.scenario.com answers automated clients with a firewall challenge
+      # (429), so the run above leaves it out and this one checks it alone, with
+      # the LANDING_FIREWALL_CHALLENGE secret as the x-sc-bypass header. lychee
+      # sends a host's headers along when a link redirects, even to another
+      # host, so this run follows no redirect: link to the final address. Plain
+      # http:// links to the site are not checked: the header would go out
+      # unencrypted. Without the secret (pull requests from forks and from
+      # Dependabot get none), the site is skipped.
+      - name: Check the links to www.scenario.com through its firewall
+        if: ${{ !cancelled() }}
+        env:
+          BYPASS: ${{ secrets.LANDING_FIREWALL_CHALLENGE }}
+        run: |
+          if [ -z "$BYPASS" ]; then
+            echo "::notice::No LANDING_FIREWALL_CHALLENGE secret: links to www.scenario.com are not checked."
+            exit 0
+          fi
+          config="$RUNNER_TEMP/links/site.toml"
+          ( umask 077
+            printf 'exclude = [".*"]\ninclude = ["^https://www\\\\.scenario\\\\.com([:/?#]|$)"]\nmax_redirects = 0\n[hosts."www.scenario.com"]\nheaders = { "x-sc-bypass" = %s }\n' \
+              "$(jq -rn 'env.BYPASS | @json')" > "$config" )
+          lychee --verbose --no-progress --include-fragments --config "$config" --files-from "$RUNNER_TEMP/links/inputs.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
