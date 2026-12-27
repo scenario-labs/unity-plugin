@@ -38,11 +38,34 @@ jobs:
           mkdir -p "$RUNNER_TEMP/links"
           git ls-files '*.md' | grep -v -E '^\.claude/' > "$RUNNER_TEMP/links/inputs.txt"
           cat "$RUNNER_TEMP/links/inputs.txt"
+      # www.scenario.com answers automated clients with a firewall challenge
+      # (429). With the LANDING_FIREWALL_CHALLENGE secret, lychee sends it as
+      # the x-sc-bypass header to that host only, from a config written in the
+      # runner's temporary folder. lychee picks a host's headers by hostname,
+      # whatever the scheme, so plain http:// links to that host are excluded,
+      # with or without user information before the host: the header would go
+      # out unencrypted before any redirect to https. Without the secret (pull
+      # requests from forks and from Dependabot get no secrets), that host is
+      # skipped. As in photoshop-plugin and after-effects-plugin.
+      - name: Let the link check through the site's firewall
+        env:
+          BYPASS: ${{ secrets.LANDING_FIREWALL_CHALLENGE }}
+        run: |
+          config="$RUNNER_TEMP/links/lychee.toml"
+          if [ -n "$BYPASS" ]; then
+            ( umask 077
+              printf 'exclude = ["^http://([^/@]*@)?www\\\\.scenario\\\\.com([:/?#]|$)"]\n[hosts."www.scenario.com"]\nheaders = { "x-sc-bypass" = %s }\n' \
+                "$(jq -rn 'env.BYPASS | @json')" > "$config" )
+          else
+            echo "::notice::No LANDING_FIREWALL_CHALLENGE secret: links to www.scenario.com are not checked."
+            printf 'exclude = ["^https?://([^/@]*@)?www\\\\.scenario\\\\.com([:/?#]|$)"]\n' > "$config"
+          fi
       - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           lycheeVersion: v0.24.2
           args: >-
             --verbose --no-progress --exclude-loopback --include-fragments
+            --config ${{ runner.temp }}/links/lychee.toml
             --files-from ${{ runner.temp }}/links/inputs.txt
           output: ${{ runner.temp }}/links/report.md
           fail: true
