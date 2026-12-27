@@ -66,13 +66,20 @@ jobs:
           fi
           config="$RUNNER_TEMP/links/site.toml"
           ( umask 077
-            printf 'exclude = [".*"]\ninclude = ["^https://www\\\\.scenario\\\\.com([:/?#]|$)"]\nmax_redirects = 0\n[hosts."www.scenario.com"]\nheaders = { "x-sc-bypass" = %s }\n' \
+            printf 'exclude = [".*"]\ninclude = ["^https://([^/@]*@)?www\\\\.scenario\\\\.com([:/?#]|$)"]\nmax_redirects = 0\n[hosts."www.scenario.com"]\nheaders = { "x-sc-bypass" = %s }\n' \
               "$(jq -rn 'env.BYPASS | @json')" > "$config" )
-          lychee --verbose --no-progress --include-fragments --config "$config" --files-from "$RUNNER_TEMP/links/inputs.txt"
+          report="$RUNNER_TEMP/links/site.md"
+          status=0
+          lychee --verbose --no-progress --include-fragments --config "$config" --format markdown \
+            --output "$report" --files-from "$RUNNER_TEMP/links/inputs.txt" || status=$?
+          cat "$report"
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: links-report
-          path: ${{ runner.temp }}/links/report.md
+          path: |
+            ${{ runner.temp }}/links/report.md
+            ${{ runner.temp }}/links/site.md
           if-no-files-found: ignore
           retention-days: 14
