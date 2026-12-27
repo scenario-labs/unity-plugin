@@ -43,13 +43,43 @@ jobs:
           lycheeVersion: v0.24.2
           args: >-
             --verbose --no-progress --exclude-loopback --include-fragments
+            --exclude '^https?://([^/@]*@)?www\.scenario\.com([:/?#]|$)'
             --files-from ${{ runner.temp }}/links/inputs.txt
           output: ${{ runner.temp }}/links/report.md
           fail: true
+      # www.scenario.com answers automated clients with a firewall challenge
+      # (429), so the run above leaves it out and this one checks it alone, with
+      # the LANDING_FIREWALL_CHALLENGE secret as the x-sc-bypass header. lychee
+      # sends a host's headers along when a link redirects, even to another
+      # host, so this run follows no redirect: link to the final address. Plain
+      # http:// links to the site are not checked: the header would go out
+      # unencrypted. Without the secret (pull requests from forks and from
+      # Dependabot get none), the site is skipped.
+      - name: Check the links to www.scenario.com through its firewall
+        if: ${{ !cancelled() }}
+        env:
+          BYPASS: ${{ secrets.LANDING_FIREWALL_CHALLENGE }}
+        run: |
+          if [ -z "$BYPASS" ]; then
+            echo "::notice::No LANDING_FIREWALL_CHALLENGE secret: links to www.scenario.com are not checked."
+            exit 0
+          fi
+          config="$RUNNER_TEMP/links/site.toml"
+          ( umask 077
+            printf 'exclude = [".*"]\ninclude = ["^https://([^/@]*@)?www\\\\.scenario\\\\.com([:/?#]|$)"]\nmax_redirects = 0\n[hosts."www.scenario.com"]\nheaders = { "x-sc-bypass" = %s }\n' \
+              "$(jq -rn 'env.BYPASS | @json')" > "$config" )
+          report="$RUNNER_TEMP/links/site.md"
+          status=0
+          lychee --verbose --no-progress --include-fragments --config "$config" --format markdown \
+            --output "$report" --files-from "$RUNNER_TEMP/links/inputs.txt" || status=$?
+          cat "$report"
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: links-report
-          path: ${{ runner.temp }}/links/report.md
+          path: |
+            ${{ runner.temp }}/links/report.md
+            ${{ runner.temp }}/links/site.md
           if-no-files-found: ignore
           retention-days: 14
