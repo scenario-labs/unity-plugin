@@ -3,6 +3,8 @@
 
 # Binary assets.
 *.png binary
+*.jpg binary
+*.gif binary
 *.bytes binary
 *.glb binary
 *.wav binary
