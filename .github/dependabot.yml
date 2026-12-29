@@ -1,4 +1,6 @@
 version: 2
+# npm packages are not here: a weekly job of Scenario updates them, in
+# one pull request that ran this repository's own checks.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -12,15 +14,3 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "ci(deps)"
-  # Node tooling for CI and contributors (commitlint), not the package.
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-    groups:
-      node:
-        patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
