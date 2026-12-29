@@ -59,6 +59,15 @@ body:
       description: The verbatim error text from the window or the Console. Paste text, not a screenshot, so it is searchable.
     validations:
       required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often it happens
+      options:
+        - Every time
+        - Sometimes
+        - Only once so far
+        - Not sure
   - type: input
     id: unity_version
     attributes:
